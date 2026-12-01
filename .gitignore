@@ -54,9 +54,6 @@ dkms.conf
 # debug information files
 *.dwo
 
-# Streamer.bot Multirank local tokens, updates & backups (NEVER commit!)
+# Streamer.bot Multirank local plugins, tokens, updates & backups (NEVER commit!)
+plugins/
 github_token.txt
-*_Updates/github_token.txt
-Multirank_Updates/
-Multirank_Backups/
-

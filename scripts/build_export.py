@@ -282,7 +282,7 @@ def build_settings_config_action() -> tuple:
         sa_comment("cfg:comment", "Multirank Global Configuration (applied automatically by commands)", 0, "#80FF00"),
         sa_set_arg("cfg:debug", "multirankDebug", False, 1),
         sa_set_arg("cfg:botGroup", "multirankBotGroupName", "Bots", 2),
-        sa_set_arg("cfg:backupFolder", "multirankBackupFolder", "Multirank_Backups", 3),
+        sa_set_arg("cfg:backupFolder", "multirankBackupFolder", r"plugins\sbot_multirank\data\backups", 3),
         sa_set_arg("cfg:sendChat", "multirankSendChatResponses", True, 4),
         sa_set_arg("cfg:checkUpdates", "multirankCheckForUpdates", True, 5),
         sa_set_arg("cfg:notifyUpdates", "multirankUpdateNotifyChat", True, 6),
@@ -618,7 +618,7 @@ def build_all():
             sa_run_action("gw:exp:cfg", cfg_id, 0),
             sa_group("gw:exp:grp", "Export Settings", 1, [
                 sa_set_arg("gw:exp:sys", "rankSystemName", "Giveaway", 0),
-                sa_set_arg("gw:exp:path", "exportPath", "Multirank_Backups", 1),
+                sa_set_arg("gw:exp:path", "exportPath", r"plugins\sbot_multirank\data\backups", 1),
             ], "#B31DA2FF"),
             sa_exec_method("gw:exp:exec", "exportPoints", 2),
         ],
@@ -631,7 +631,7 @@ def build_all():
             sa_run_action("gw:imp:cfg", cfg_id, 0),
             sa_group("gw:imp:grp", "Import Settings", 1, [
                 sa_set_arg("gw:imp:sys", "rankSystemName", "Giveaway", 0),
-                sa_set_arg("gw:imp:path", "filePath", r"Multirank_Backups\Giveaway.txt", 1),
+                sa_set_arg("gw:imp:path", "filePath", r"plugins\sbot_multirank\data\backups\Giveaway.txt", 1),
             ], "#B31DA2FF"),
             sa_exec_method("gw:imp:exec", "importPoints", 2),
         ],
@@ -691,7 +691,7 @@ def build_all():
             sa_run_action("z:exp:cfg", cfg_id, 0),
             sa_group("z:exp:grp", "Export Settings", 1, [
                 sa_set_arg("z:exp:sys", "rankSystemName", "Zelda", 0),
-                sa_set_arg("z:exp:path", "exportPath", "Multirank_Backups", 1),
+                sa_set_arg("z:exp:path", "exportPath", r"plugins\sbot_multirank\data\backups", 1),
             ], "#B31DA2FF"),
             sa_exec_method("z:exp:exec", "exportPoints", 2),
         ],
@@ -704,7 +704,7 @@ def build_all():
             sa_run_action("z:imp:cfg", cfg_id, 0),
             sa_group("z:imp:grp", "Import MixItUp Settings", 1, [
                 sa_set_arg("z:imp:sys", "rankSystemName", "Zelda", 0),
-                sa_set_arg("z:imp:path", "filePath", r"Multirank_Backups\Zelda_mixitup.txt", 1),
+                sa_set_arg("z:imp:path", "filePath", r"plugins\sbot_multirank\data\backups\Zelda_mixitup.txt", 1),
             ], "#B31DA2FF"),
             sa_exec_method("z:imp:exec", "importPointsMixItUp", 2),
         ],
