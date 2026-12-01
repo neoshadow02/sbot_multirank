@@ -205,14 +205,37 @@ public class CPHInline
     // =========================================================================
     public bool Execute()
     {
+        return QueryUserRankInternal(true);
+    }
+
+    // =========================================================================
+    // ENTRY POINT 2b: QUERY USER RANK & POINTS SILENTLY (SUBACTION ARGUMENTS ONLY)
+    // =========================================================================
+    public bool GetUserRankSilent()
+    {
+        return QueryUserRankInternal(false);
+    }
+
+    private bool QueryUserRankInternal(bool sendChatMessage)
+    {
         try
         {
             string lang = GetLanguage();
             SyncSettingsFromArgs(lang);
 
-            string targetUser = GetArgString("input0").TrimStart('@');
-            if (string.IsNullOrEmpty(targetUser))
-                targetUser = GetArgString("targetUser").TrimStart('@');
+            string inputTarget = GetArgString("input0").TrimStart('@');
+            string argTarget = GetArgString("targetUser").TrimStart('@');
+            string targetUser;
+            if (!string.IsNullOrEmpty(inputTarget))
+            {
+                targetUser = (!string.IsNullOrEmpty(argTarget) && string.Equals(argTarget, inputTarget, StringComparison.OrdinalIgnoreCase))
+                    ? argTarget
+                    : inputTarget;
+            }
+            else
+            {
+                targetUser = argTarget;
+            }
             if (string.IsNullOrEmpty(targetUser))
                 targetUser = GetArgString("userName");
             if (string.IsNullOrEmpty(targetUser))
@@ -220,7 +243,7 @@ public class CPHInline
 
             if (string.IsNullOrEmpty(targetUser))
             {
-                CPH.LogWarn(LogTag + " Execute aborted: no targetUser/userName provided.");
+                CPH.LogWarn(LogTag + " " + (sendChatMessage ? "Execute" : "GetUserRankSilent") + " aborted: no targetUser/userName provided.");
                 return false;
             }
 
@@ -232,10 +255,19 @@ public class CPHInline
             {
                 CPH.LogWarn(LogTag + " Rank system '" + SanitizeLogText(systemName) + "' is not initialized.");
                 string notFoundMsg = Msg("mrMsgSystemNotFound", lang).Replace("%system%", SanitizeUserName(systemName));
+                CPH.SetArgument("targetUser", targetUser);
+                CPH.SetArgument("currentRank", Msg("mrMsgNoRank", lang));
+                CPH.SetArgument("currentPoints", 0);
+                CPH.SetArgument("nextRank", "");
+                CPH.SetArgument("pointsNeeded", 0);
+                CPH.SetArgument("nextRankPoints", 0);
+                CPH.SetArgument("maxRankPoints", 0);
+                CPH.SetArgument("isMaxRank", false);
                 CPH.SetArgument("rankOutput", notFoundMsg);
-                if (ShouldSendChatResponses())
+                if (sendChatMessage && ShouldSendChatResponses())
                     SafeSendMessage(notFoundMsg);
-                TryRunScheduledUpdateCheck(lang);
+                if (sendChatMessage)
+                    TryRunScheduledUpdateCheck(lang);
                 return true;
             }
 
@@ -261,8 +293,11 @@ public class CPHInline
                 }
             }
 
+            bool isMaxRank = nextRankData == null;
             string nextRankName = nextRankData != null ? nextRankData.Rank : Msg("mrMsgMaxRank", lang);
             int pointsNeeded = nextRankData != null ? (nextRankData.Points - currentPoints) : 0;
+            int nextRankPoints = nextRankData != null ? nextRankData.Points : 0;
+            int maxRankPoints = ranks[0].Points;
 
             string templateKey = nextRankData != null ? "mrMsgUserRank" : "mrMsgUserRankMax";
             string chatMessage = Msg(templateKey, lang)
@@ -281,17 +316,21 @@ public class CPHInline
             CPH.SetArgument("currentPoints", currentPoints);
             CPH.SetArgument("nextRank", nextRankName);
             CPH.SetArgument("pointsNeeded", pointsNeeded);
+            CPH.SetArgument("nextRankPoints", nextRankPoints);
+            CPH.SetArgument("maxRankPoints", maxRankPoints);
+            CPH.SetArgument("isMaxRank", isMaxRank);
             CPH.SetArgument("rankOutput", chatMessage);
 
-            if (ShouldSendChatResponses())
+            if (sendChatMessage && ShouldSendChatResponses())
                 SafeSendMessage(chatMessage);
 
-            TryRunScheduledUpdateCheck(lang);
+            if (sendChatMessage)
+                TryRunScheduledUpdateCheck(lang);
             return true;
         }
         catch (Exception ex)
         {
-            CPH.LogError(LogTag + " Error in Execute: " + SanitizeLogText(ex.Message));
+            CPH.LogError(LogTag + " Error in " + (sendChatMessage ? "Execute" : "GetUserRankSilent") + ": " + SanitizeLogText(ex.Message));
             return false;
         }
     }
