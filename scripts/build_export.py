@@ -20,7 +20,7 @@ MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
 
-VERSION = "1.0.0"
+VERSION = "2.0.0-dev"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
 NS_UUID = uuid.UUID("7d7730ce-ff4c-44d0-80a4-ae9015357e59")
 
@@ -58,6 +58,10 @@ PORTABLE_REFERENCES = [
     r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll",
     r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Core.dll",
     r".\Newtonsoft.Json.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Xaml.dll",
 ]
 
 ZELDA_RANKS = [
@@ -273,6 +277,20 @@ def build_core_action(main_cs_bytes: bytes) -> dict:
         "[Multirank] Core",
         [csharp_sa],
         triggers=[],
+    )
+
+
+def build_settings_gui_action() -> dict:
+    act_id = gid("action:settings:gui")
+    return make_action(
+        act_id,
+        "[Multirank] Settings - Open GUI",
+        "[Multirank] Settings",
+        [
+            sa_comment("gui:comment", "Opens the native WPF Dark-Mode Settings GUI (click Test on the Test trigger)", 0, "#9146FF"),
+            sa_exec_method("gui:exec", "OpenSettingsGui", 1),
+        ],
+        triggers=[trig_simple("trig:settings:gui:test", 702, True)],
     )
 
 
@@ -733,18 +751,21 @@ def build_all():
         make_command(CMD_LB_ZELDA_ID, "[Multirank] Leaderboard (Zelda)", "!top10z", "[Multirank] Commands", enabled=True),
     ]
 
+    act_settings_gui = build_settings_gui_action()
+
     full_export = {
         "meta": {
             "name": "sbot_multirank (Full Setup)",
             "author": "NEoShadow02",
             "version": VERSION,
-            "description": "Multirank System for Streamer.bot with 8-language i18n, multiple independent rank systems, leaderboards, backup/restore, and GitHub Releases 1-click updater.",
+            "description": "Multirank System for Streamer.bot with native WPF Dark-Mode Settings GUI, 8-language i18n, multiple independent rank systems, leaderboards, backup/restore, and GitHub Dual-Channel 1-click updater.",
             "autoRunAction": None,
             "minimumVersion": None,
         },
         "data": {
             "actions": [
                 core_action,
+                act_settings_gui,
                 act_live,
                 act_off,
                 cfg_action,
