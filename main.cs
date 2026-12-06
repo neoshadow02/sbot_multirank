@@ -3610,6 +3610,18 @@ public class CPHInline
                 catch { }
             };
 
+            var btnOpenBackupsDir = (Button)win.FindName("BtnOpenBackupsDir");
+            btnOpenBackupsDir.Click += delegate
+            {
+                try
+                {
+                    string dir = GetDefaultBackupDirectory();
+                    Directory.CreateDirectory(dir);
+                    Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+                }
+                catch { }
+            };
+
             btnMigrate.Click += delegate
             {
                 if (!HasLegacySettings())
@@ -4219,9 +4231,7 @@ public class CPHInline
 
             <TextBlock Text=""Benutzerdefinierter Export-/Backup-Ordner (optional)"" Margin=""0,0,0,4""/>
             <TextBox x:Name=""TxtBackupFolder"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
-            <TextBlock Text=""Leer lassen für Standard: plugins\sbot_multirank\data\backups"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,14""/>
-
-            <CheckBox x:Name=""ChkDebug"" Content=""Debug-Logging aktivieren (multirankDebug)"" Style=""{StaticResource DarkCheckBox}""/>
+            <TextBlock Text=""Leer lassen für Standard: plugins\sbot_multirank\data\backups"" Style=""{StaticResource HintStyle}""/>
           </StackPanel>
         </Border>
 
@@ -4346,23 +4356,6 @@ public class CPHInline
         </Grid.ColumnDefinitions>
 
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
-          <DockPanel LastChildFill=""False"">
-            <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""💾 ABLAGE &amp; MIGRATION"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-
-              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
-                <TextBlock Text=""settings.json:&#10;plugins\sbot_multirank\data\settings.json&#10;&#10;Auto-Backups (Rotation: letzte 10):&#10;plugins\sbot_multirank\data\backups\&#10;&#10;Updates:&#10;plugins\sbot_multirank\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
-              </Border>
-
-              <Button x:Name=""BtnOpenPluginDir"" Content=""📁 Plugin-Ordner öffnen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnOpenDataDir"" Content=""📂 Daten-Ordner öffnen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnMigrate"" Content=""📋 Migration aus v1.0.0"" Style=""{StaticResource DarkButton}""/>
-            </StackPanel>
-          </DockPanel>
-        </Border>
-
-        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <StackPanel>
             <DockPanel Margin=""0,0,0,8"">
               <TextBlock Text=""📡 LIVE-STATUS"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
@@ -4376,6 +4369,34 @@ public class CPHInline
               <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontFamily=""Consolas"" FontSize=""12"" TextWrapping=""Wrap"" LineHeight=""21""/>
             </Border>
           </StackPanel>
+        </Border>
+
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""🛠️ DIAGNOSE, DEBUG &amp; ABLAGE"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+
+              <CheckBox x:Name=""ChkDebug"" Content=""Erweitertes Debug-Logging im Streamer.bot-Log aktivieren"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
+
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
+                <TextBlock Text=""💾 Einheitliche Plugin-Ablagestruktur:&#10;• settings.json: plugins\sbot_multirank\data\settings.json&#10;• Auto-Backups: plugins\sbot_multirank\data\backups\ (letzte 10)&#10;• GitHub Token: plugins\sbot_multirank\data\github_token.txt&#10;• Updates: plugins\sbot_multirank\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              </Border>
+            </StackPanel>
+
+            <StackPanel DockPanel.Dock=""Bottom"">
+              <Grid Margin=""0,0,0,8"">
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/> <ColumnDefinition Width=""10""/> <ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📂 Plugin-Ordner"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""📁 Data-Ordner"" Style=""{StaticResource DarkButton}""/>
+              </Grid>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/> <ColumnDefinition Width=""10""/> <ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
+                <Button x:Name=""BtnOpenBackupsDir"" Grid.Column=""0"" Content=""🗂️ Backups-Ordner"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnMigrate"" Grid.Column=""2"" Content=""📋 Legacy-Migration"" Style=""{StaticResource AmberButton}""/>
+              </Grid>
+            </StackPanel>
+          </DockPanel>
         </Border>
       </Grid>
 
