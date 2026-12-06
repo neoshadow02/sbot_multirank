@@ -117,7 +117,7 @@ public class CPHInline
         RegexTimeout);
 
     private static readonly Regex StrictCommitShaRegex = new Regex(
-        @"^[0-9a-fA-F]{7,40}$",
+        @"^[0-9a-fA-F]{7,64}$",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -3838,8 +3838,7 @@ public class CPHInline
         }
     }
 
-    private const string SETTINGS_XAML = @"
-<Window xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+    private const string SETTINGS_XAML = @"<Window xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
         xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
         Title=""Multirank Settings"" Width=""860"" Height=""620"" MinWidth=""780"" MinHeight=""540""
         WindowStartupLocation=""CenterScreen"" Background=""#1C1C23"" Foreground=""#F0F0F8"" FontFamily=""Segoe UI"" FontSize=""13"">
@@ -4401,7 +4400,6 @@ public class CPHInline
       </Border>
     </Grid>
   </DockPanel>
-</Window>
-";
+</Window>";
 }
 
