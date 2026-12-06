@@ -332,9 +332,14 @@ def build_settings_language_action() -> tuple:
     grp_admin = sa_group("lang:grp:admin", "3. System & Admin", 2, [
         sa_set_arg("lang:mrMsgPermissionDenied", "mrMsgPermissionDenied", "❌ %user%, du hast keine Berechtigung für diesen Befehl! (Nur Moderatoren/Broadcaster)", 0),
         sa_set_arg("lang:mrMsgSystemInitialized", "mrMsgSystemInitialized", '✅ Rangsystem "%system%" initialisiert.', 1),
-        sa_set_arg("lang:mrMsgSystemReset", "mrMsgSystemReset", '✅ Rangsystem "%system%" wurde zurückgesetzt.', 2),
-        sa_set_arg("lang:mrMsgExportSuccess", "mrMsgExportSuccess", '✅ Export für "%system%" gespeichert (%filePath%).', 3),
-        sa_set_arg("lang:mrMsgImportSuccess", "mrMsgImportSuccess", '✅ Import für "%system%" abgeschlossen.', 4),
+        sa_set_arg("lang:mrMsgSystemReset", "mrMsgSystemReset", '✅ Rangsystem "%system%" wurde zurückgesetzt (%count% User geleert).', 2),
+        sa_set_arg("lang:mrMsgSystemResetConfirm", "mrMsgSystemResetConfirm", '⚠️ @%user%: Rangsystem "%system%" (%count% User) wirklich komplett zurücksetzen? Bestätige innerhalb von %seconds%s mit "!resetRank confirm" oder brich mit "!resetRank cancel" ab.', 3),
+        sa_set_arg("lang:mrMsgSystemResetFailed", "mrMsgSystemResetFailed", '❌ Zurücksetzen des Rangsystems "%system%" fehlgeschlagen. Details im Streamer.bot-Log.', 4),
+        sa_set_arg("lang:mrMsgSystemResetCancelled", "mrMsgSystemResetCancelled", 'ℹ️ Zurücksetzen des Rangsystems "%system%" wurde abgebrochen.', 5),
+        sa_set_arg("lang:mrMsgSystemResetNoPending", "mrMsgSystemResetNoPending", "ℹ️ Keine aktive Reset-Anfrage vorhanden oder die Bestätigungszeit ist abgelaufen.", 6),
+        sa_set_arg("lang:mrMsgSystemResetUsage", "mrMsgSystemResetUsage", "ℹ️ Verwendung: !resetRank <System> | Bestätigen: !resetRank confirm | Abbrechen: !resetRank cancel", 7),
+        sa_set_arg("lang:mrMsgExportSuccess", "mrMsgExportSuccess", '✅ Export für "%system%" gespeichert (%filePath%).', 8),
+        sa_set_arg("lang:mrMsgImportSuccess", "mrMsgImportSuccess", '✅ Import für "%system%" abgeschlossen.', 9),
     ], "#00BFFF")
 
     grp_update = sa_group("lang:grp:update", "4. Update System", 3, [
@@ -775,9 +780,24 @@ def build_all():
         triggers=[trig_cmd("multi:rank:trig", cmd_multi_rank_id)],
     )
 
+    # Admin Chat Command: 2-Step Rank System Reset (!resetRank <System> -> !resetRank confirm / cancel)
+    cmd_reset_rank_id = gid("cmd:resetRank")
+    act_reset_cmd = make_action(
+        gid("action:admin:resetRankCmd"),
+        "[Multirank] Command - Reset System (!resetRank)",
+        "[Multirank] Core",
+        [
+            sa_run_action("resetcmd:cfg", cfg_id, 0),
+            sa_run_action("resetcmd:lang", lang_id, 1),
+            sa_exec_method("resetcmd:exec", "RequestResetSystem", 2),
+        ],
+        triggers=[trig_cmd("resetcmd:trig", cmd_reset_rank_id)],
+    )
+
     commands = [
         make_command(cmd_update_id, "[Multirank] Update Check", "!multirankUpdate", "[Multirank] Update", enabled=True),
         make_command(cmd_getupdate_id, "[Multirank] Get Update", "!multirankGetUpdate", "[Multirank] Update", enabled=True),
+        make_command(cmd_reset_rank_id, "[Multirank] Reset Rank System (2-Step Confirm)", "!resetRank", "[Multirank] Commands", enabled=True),
         make_command(CMD_RANK_GIVEAWAY_ID, "[Multirank] Rank (Giveaway)", "!gs", "[Multirank] Commands", enabled=True),
         make_command(CMD_LB_GIVEAWAY_ID, "[Multirank] Leaderboard (Giveaway)", "!top10gs", "[Multirank] Commands", enabled=True),
         make_command(CMD_SET_GIVEAWAY_ID, "[Multirank] Set Points (Giveaway)", "!setGwPoints", "[Multirank] Commands", enabled=True),
@@ -809,6 +829,7 @@ def build_all():
                 act_update_startup,
                 act_update_manual,
                 act_update_download,
+                act_reset_cmd,
                 act_init_gw,
                 act_timer_gw,
                 act_rank_gw,

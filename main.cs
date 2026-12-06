@@ -69,6 +69,7 @@ public class CPHInline
 
     private const int UpdateCheckIntervalHours = 24;
     private const int ManualUpdateCooldownSeconds = 15;
+    private const int ResetConfirmTimeoutSeconds = 30;
     private const int UpdateCheckTimeoutMs = 3000;
     private const int UpdateDownloadTimeoutMs = 10000;
     private const int MaxChatMessageLength = 490;
@@ -97,6 +98,7 @@ public class CPHInline
     private const string VarUpdateAvailable = GlobalPrefix + "update_available";
     private const string VarLastUpdateCheckIso = GlobalPrefix + "last_update_check_iso";
     private const string VarLastManualUpdateIso = GlobalPrefix + "last_manual_update_iso";
+    private const string VarKnownSystems = GlobalPrefix + "knownSystems";
 
     private static readonly object StateLock = new object();
     private static readonly object SettingsLock = new object();
@@ -104,6 +106,9 @@ public class CPHInline
     private static Window ActiveSettingsWindow = null;
     private static MultirankSettings CachedSettings = null;
     private static DateTime CachedSettingsMtimeUtc = DateTime.MinValue;
+    private static string PendingResetSystem = null;
+    private static string PendingResetUser = null;
+    private static DateTime PendingResetExpiresUtc = DateTime.MinValue;
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
@@ -146,6 +151,11 @@ public class CPHInline
         "mrMsgPermissionDenied",
         "mrMsgSystemInitialized",
         "mrMsgSystemReset",
+        "mrMsgSystemResetConfirm",
+        "mrMsgSystemResetFailed",
+        "mrMsgSystemResetCancelled",
+        "mrMsgSystemResetNoPending",
+        "mrMsgSystemResetUsage",
         "mrMsgExportSuccess",
         "mrMsgImportSuccess",
         "mrMsgUpdateAvailable",
@@ -505,6 +515,7 @@ public class CPHInline
             lock (StateLock)
             {
                 CPH.SetGlobalVar(systemName, JsonConvert.SerializeObject(rankList), true);
+                RegisterKnownSystemUnsafe(systemName);
             }
 
             if (debug)
@@ -1409,9 +1420,11 @@ public class CPHInline
     // =========================================================================
     public bool resetSystem()
     {
+        string lang = "de";
+        string systemName = "Rank_Giveaway";
         try
         {
-            string lang = GetLanguage();
+            lang = GetLanguage();
             SyncSettingsFromArgs(lang);
 
             if (!HasBroadcasterPermission(out string callerName))
@@ -1421,17 +1434,204 @@ public class CPHInline
                 return true;
             }
 
-            string systemName = GetSystemName();
+            systemName = GetSystemName();
             bool confirmReset = GetArgBool("confirmReset", false);
             if (!confirmReset)
             {
                 CPH.LogWarn(LogTag + " Reset for '" + SanitizeLogText(systemName) + "' aborted: 'confirmReset' is not 'true'.");
+                if (ShouldSendChatResponses())
+                    SafeSendMessage(Msg("mrMsgSystemResetCancelled", lang).Replace("%system%", SanitizeUserName(systemName)));
                 return false;
             }
 
+            if (ResetSystemCore(systemName, out int clearedCount, out string errMsg))
+            {
+                CPH.SetArgument("clearedCount", clearedCount);
+                if (ShouldSendChatResponses())
+                {
+                    SafeSendMessage(Msg("mrMsgSystemReset", lang)
+                        .Replace("%system%", SanitizeUserName(systemName))
+                        .Replace("%count%", clearedCount.ToString(CultureInfo.InvariantCulture)));
+                }
+                return true;
+            }
+
+            CPH.LogError(LogTag + " Error in resetSystem: " + SanitizeLogText(errMsg));
+            if (ShouldSendChatResponses())
+                SafeSendMessage(Msg("mrMsgSystemResetFailed", lang).Replace("%system%", SanitizeUserName(systemName)));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError(LogTag + " Error in resetSystem: " + SanitizeLogText(ex.Message));
+            if (ShouldSendChatResponses())
+                SafeSendMessage(Msg("mrMsgSystemResetFailed", lang).Replace("%system%", SanitizeUserName(systemName)));
+            return false;
+        }
+    }
+
+    // =========================================================================
+    // ENTRY POINT 8b: CHAT 2-STEP RESET (!resetRank <System> -> confirm / cancel)
+    // =========================================================================
+    public bool RequestResetSystem()
+    {
+        string lang = "de";
+        try
+        {
+            lang = GetLanguage();
+            SyncSettingsFromArgs(lang);
+
+            if (!HasBroadcasterPermission(out string callerName))
+            {
+                if (ShouldSendChatResponses())
+                    SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
+                return true;
+            }
+
+            string rawInput = (GetArgString("rawInput") ?? "").Trim();
+            if (string.IsNullOrEmpty(rawInput))
+            {
+                if (ShouldSendChatResponses())
+                    SafeSendMessage(Msg("mrMsgSystemResetUsage", lang));
+                return true;
+            }
+
+            string[] parts = rawInput.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            string firstToken = parts.Length > 0 ? parts[0].Trim() : "";
+            string secondToken = parts.Length > 1 ? rawInput.Substring(rawInput.IndexOf(firstToken, StringComparison.Ordinal) + firstToken.Length).Trim() : "";
+
+            // Step 2a: Cancel pending reset
+            if (string.Equals(firstToken, "cancel", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(firstToken, "abort", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(firstToken, "abbrechen", StringComparison.OrdinalIgnoreCase))
+            {
+                string cancelledSystem = null;
+                lock (StateLock)
+                {
+                    if (!string.IsNullOrEmpty(PendingResetSystem) && DateTime.UtcNow <= PendingResetExpiresUtc)
+                        cancelledSystem = PendingResetSystem;
+                    PendingResetSystem = null;
+                    PendingResetUser = null;
+                    PendingResetExpiresUtc = DateTime.MinValue;
+                }
+
+                if (ShouldSendChatResponses())
+                {
+                    if (!string.IsNullOrEmpty(cancelledSystem))
+                        SafeSendMessage(Msg("mrMsgSystemResetCancelled", lang).Replace("%system%", SanitizeUserName(cancelledSystem)));
+                    else
+                        SafeSendMessage(Msg("mrMsgSystemResetNoPending", lang));
+                }
+                return true;
+            }
+
+            // Step 2b: Confirm pending reset
+            if (string.Equals(firstToken, "confirm", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(firstToken, "bestätigen", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(firstToken, "bestaetigen", StringComparison.OrdinalIgnoreCase))
+            {
+                string targetSystem = null;
+                lock (StateLock)
+                {
+                    bool hasValidPending = !string.IsNullOrEmpty(PendingResetSystem)
+                        && DateTime.UtcNow <= PendingResetExpiresUtc
+                        && (string.IsNullOrEmpty(PendingResetUser)
+                            || string.Equals(PendingResetUser, callerName, StringComparison.OrdinalIgnoreCase));
+
+                    if (hasValidPending && !string.IsNullOrEmpty(secondToken)
+                        && !string.Equals(PendingResetSystem, secondToken, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasValidPending = false;
+                    }
+
+                    if (hasValidPending)
+                        targetSystem = PendingResetSystem;
+
+                    PendingResetSystem = null;
+                    PendingResetUser = null;
+                    PendingResetExpiresUtc = DateTime.MinValue;
+                }
+
+                if (string.IsNullOrEmpty(targetSystem))
+                {
+                    if (ShouldSendChatResponses())
+                        SafeSendMessage(Msg("mrMsgSystemResetNoPending", lang));
+                    return true;
+                }
+
+                if (ResetSystemCore(targetSystem, out int clearedCount, out string errMsg))
+                {
+                    CPH.SetArgument("clearedCount", clearedCount);
+                    CPH.SetArgument("rankSystemName", targetSystem);
+                    if (ShouldSendChatResponses())
+                    {
+                        SafeSendMessage(Msg("mrMsgSystemReset", lang)
+                            .Replace("%system%", SanitizeUserName(targetSystem))
+                            .Replace("%count%", clearedCount.ToString(CultureInfo.InvariantCulture)));
+                    }
+                    return true;
+                }
+
+                CPH.LogError(LogTag + " Error in RequestResetSystem confirm: " + SanitizeLogText(errMsg));
+                if (ShouldSendChatResponses())
+                    SafeSendMessage(Msg("mrMsgSystemResetFailed", lang).Replace("%system%", SanitizeUserName(targetSystem)));
+                return false;
+            }
+
+            // Step 1: Request confirmation for the specified rank system
+            string requestedSystem = ResolveCanonicalSystemName(rawInput, GetSettings());
+            InspectRankSystem(requestedSystem, out bool isInitialized, out int rankCount, out int userCount);
+            if (!isInitialized && userCount == 0)
+            {
+                if (ShouldSendChatResponses())
+                    SafeSendMessage(Msg("mrMsgSystemNotFound", lang).Replace("%system%", SanitizeUserName(requestedSystem)));
+                return true;
+            }
+
+            lock (StateLock)
+            {
+                PendingResetSystem = requestedSystem;
+                PendingResetUser = callerName;
+                PendingResetExpiresUtc = DateTime.UtcNow.AddSeconds(ResetConfirmTimeoutSeconds);
+            }
+
+            CPH.LogInfo(LogTag + " Reset confirmation requested for '" + SanitizeLogText(requestedSystem)
+                + "' by " + SanitizeLogText(callerName) + " (" + userCount + " user(s), " + ResetConfirmTimeoutSeconds + "s TTL).");
+
+            if (ShouldSendChatResponses())
+            {
+                SafeSendMessage(Msg("mrMsgSystemResetConfirm", lang)
+                    .Replace("%user%", SanitizeUserName(callerName))
+                    .Replace("%system%", SanitizeUserName(requestedSystem))
+                    .Replace("%count%", userCount.ToString(CultureInfo.InvariantCulture))
+                    .Replace("%seconds%", ResetConfirmTimeoutSeconds.ToString(CultureInfo.InvariantCulture)));
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError(LogTag + " Error in RequestResetSystem: " + SanitizeLogText(ex.Message));
+            if (ShouldSendChatResponses())
+                SafeSendMessage(Msg("mrMsgSystemResetFailed", lang).Replace("%system%", "Multirank"));
+            return false;
+        }
+    }
+
+    private bool ResetSystemCore(string systemName, out int clearedCount, out string errorMessage)
+    {
+        clearedCount = 0;
+        errorMessage = "";
+        if (string.IsNullOrWhiteSpace(systemName))
+        {
+            errorMessage = "Rank system name is empty.";
+            return false;
+        }
+
+        systemName = systemName.Trim();
+        try
+        {
             string lbVarName = "leaderboard_" + systemName;
             string varName = "watchtimePoints_" + systemName;
-            int clearedCount = 0;
 
             lock (StateLock)
             {
@@ -1468,14 +1668,161 @@ public class CPHInline
             }
 
             CPH.LogInfo(LogTag + " System '" + SanitizeLogText(systemName) + "' has been reset (" + clearedCount + " user(s) cleared).");
-            CPH.SetArgument("clearedCount", clearedCount);
             return true;
         }
         catch (Exception ex)
         {
-            CPH.LogError(LogTag + " Error in resetSystem: " + SanitizeLogText(ex.Message));
+            errorMessage = ex.Message ?? "Unknown error";
+            CPH.LogError(LogTag + " Error resetting system '" + SanitizeLogText(systemName) + "': " + SanitizeLogText(errorMessage));
             return false;
         }
+    }
+
+    private void InspectRankSystem(string systemName, out bool isInitialized, out int rankCount, out int userCount)
+    {
+        isInitialized = false;
+        rankCount = 0;
+        userCount = 0;
+        if (string.IsNullOrWhiteSpace(systemName))
+            return;
+
+        systemName = systemName.Trim();
+        try
+        {
+            List<RankData> ranks = LoadRanksDescending(systemName);
+            if (ranks != null && ranks.Count > 0)
+            {
+                isInitialized = true;
+                rankCount = ranks.Count;
+            }
+
+            Dictionary<string, bool> users = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            string varName = "watchtimePoints_" + systemName;
+            var userVarList = CPH.GetTwitchUsersVar<int>(varName, true);
+            if (userVarList != null)
+            {
+                for (int i = 0; i < userVarList.Count; i++)
+                {
+                    var uv = userVarList[i];
+                    if (uv != null && !string.IsNullOrEmpty(uv.UserName))
+                        users[uv.UserName] = true;
+                }
+            }
+
+            List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+            for (int i = 0; i < lb.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(lb[i].Username))
+                    users[lb[i].Username] = true;
+            }
+
+            userCount = users.Count;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogWarn(LogTag + " InspectRankSystem failed for '" + SanitizeLogText(systemName) + "': " + SanitizeLogText(ex.Message));
+        }
+    }
+
+    private void RegisterKnownSystemUnsafe(string systemName)
+    {
+        if (string.IsNullOrWhiteSpace(systemName))
+            return;
+        string trimmed = systemName.Trim();
+        try
+        {
+            List<string> list = new List<string>();
+            string raw = CPH.GetGlobalVar<string>(VarKnownSystems, true);
+            if (!string.IsNullOrEmpty(raw))
+            {
+                List<string> parsed = JsonConvert.DeserializeObject<List<string>>(raw);
+                if (parsed != null)
+                    list = parsed;
+            }
+
+            bool exists = false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+
+            if (!exists)
+            {
+                list.Add(trimmed);
+                CPH.SetGlobalVar(VarKnownSystems, JsonConvert.SerializeObject(list), true);
+            }
+        }
+        catch { }
+    }
+
+    private List<string> GetKnownSystems(MultirankSettings settings)
+    {
+        var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            string raw = CPH.GetGlobalVar<string>(VarKnownSystems, true);
+            if (!string.IsNullOrEmpty(raw))
+            {
+                List<string> parsed = JsonConvert.DeserializeObject<List<string>>(raw);
+                if (parsed != null)
+                {
+                    for (int i = 0; i < parsed.Count; i++)
+                    {
+                        string s = (parsed[i] ?? "").Trim();
+                        if (!string.IsNullOrEmpty(s) && !seen.ContainsKey(s))
+                            seen[s] = s;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        if (settings != null && settings.MultiPresets != null)
+        {
+            for (int i = 0; i < settings.MultiPresets.Count; i++)
+            {
+                MultiQueryPreset p = settings.MultiPresets[i];
+                if (p == null || string.IsNullOrWhiteSpace(p.Systems)) continue;
+                string[] parts = p.Systems.Split(new[] { ',', ';', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int j = 0; j < parts.Length; j++)
+                {
+                    string s = parts[j].Trim();
+                    if (!string.IsNullOrEmpty(s) && !seen.ContainsKey(s))
+                        seen[s] = s;
+                }
+            }
+        }
+
+        string[] defaults = new string[] { "Giveaway", "Zelda" };
+        for (int i = 0; i < defaults.Length; i++)
+        {
+            if (!seen.ContainsKey(defaults[i]))
+                seen[defaults[i]] = defaults[i];
+        }
+
+        List<string> result = new List<string>(seen.Values);
+        result.Sort(StringComparer.OrdinalIgnoreCase);
+        return result;
+    }
+
+    private string ResolveCanonicalSystemName(string inputName, MultirankSettings settings)
+    {
+        string trimmed = (inputName ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return "";
+
+        List<string> known = GetKnownSystems(settings);
+        for (int i = 0; i < known.Count; i++)
+        {
+            if (string.Equals(known[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                return known[i];
+        }
+        return trimmed;
     }
 
     // =========================================================================
@@ -3159,7 +3506,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "Pkt";
             case "mrMsgPermissionDenied": return "❌ %user%, du hast keine Berechtigung für diesen Befehl! (Nur Moderatoren/Broadcaster)";
             case "mrMsgSystemInitialized": return "✅ Rangsystem \"%system%\" initialisiert.";
-            case "mrMsgSystemReset": return "✅ Rangsystem \"%system%\" wurde zurückgesetzt.";
+            case "mrMsgSystemReset": return "✅ Rangsystem \"%system%\" wurde zurückgesetzt (%count% User geleert).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: Rangsystem \"%system%\" (%count% User) wirklich komplett zurücksetzen? Bestätige innerhalb von %seconds%s mit \"!resetRank confirm\" oder brich mit \"!resetRank cancel\" ab.";
+            case "mrMsgSystemResetFailed": return "❌ Zurücksetzen des Rangsystems \"%system%\" fehlgeschlagen. Details im Streamer.bot-Log.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ Zurücksetzen des Rangsystems \"%system%\" wurde abgebrochen.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Keine aktive Reset-Anfrage vorhanden oder die Bestätigungszeit ist abgelaufen.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Verwendung: !resetRank <System> | Bestätigen: !resetRank confirm | Abbrechen: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Export für \"%system%\" gespeichert (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Import für \"%system%\" abgeschlossen.";
             case "mrMsgUpdateAvailable": return "🔔 Multirank-Update verfügbar! Aktuell: v%currentVersion% → Neu: v%latestVersion% | %url%";
@@ -3192,7 +3544,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "pts";
             case "mrMsgPermissionDenied": return "❌ %user%, you don't have permission to use this command! (Moderators/Broadcaster only)";
             case "mrMsgSystemInitialized": return "✅ Rank system \"%system%\" initialized.";
-            case "mrMsgSystemReset": return "✅ Rank system \"%system%\" has been reset.";
+            case "mrMsgSystemReset": return "✅ Rank system \"%system%\" has been reset (%count% user(s) cleared).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: Really reset rank system \"%system%\" (%count% user(s))? Confirm within %seconds%s using \"!resetRank confirm\" or abort with \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Failed to reset rank system \"%system%\". Check Streamer.bot logs for details.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ Reset of rank system \"%system%\" was cancelled.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ No pending reset request found or the confirmation has expired.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Usage: !resetRank <System> | Confirm: !resetRank confirm | Cancel: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Export for \"%system%\" saved (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Import for \"%system%\" completed.";
             case "mrMsgUpdateAvailable": return "🔔 Multirank update available! Current: v%currentVersion% → Latest: v%latestVersion% | %url%";
@@ -3225,7 +3582,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "pts";
             case "mrMsgPermissionDenied": return "❌ %user%, no tienes permiso para usar este comando. (Solo Moderadores/Broadcaster)";
             case "mrMsgSystemInitialized": return "✅ Sistema de rangos \"%system%\" inicializado.";
-            case "mrMsgSystemReset": return "✅ El sistema de rangos \"%system%\" ha sido restablecido.";
+            case "mrMsgSystemReset": return "✅ El sistema de rangos \"%system%\" ha sido restablecido (%count% usuario(s) borrados).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: ¿Restablecer por completo el sistema \"%system%\" (%count% usuario(s))? Confirma en %seconds%s con \"!resetRank confirm\" o cancela con \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Error al restablecer el sistema de rangos \"%system%\". Revisa el registro de Streamer.bot.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ El restablecimiento del sistema \"%system%\" fue cancelado.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ No hay ninguna solicitud de restablecimiento pendiente o ha expirado.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Uso: !resetRank <Sistema> | Confirmar: !resetRank confirm | Cancelar: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Exportación para \"%system%\" guardada (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Importación para \"%system%\" completada.";
             case "mrMsgUpdateAvailable": return "🔔 ¡Actualización de Multirank disponible! Actual: v%currentVersion% → Nueva: v%latestVersion% | %url%";
@@ -3258,7 +3620,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "pts";
             case "mrMsgPermissionDenied": return "❌ %user%, vous n'avez pas la permission d'utiliser cette commande ! (Modérateurs/Broadcaster uniquement)";
             case "mrMsgSystemInitialized": return "✅ Système de rangs \"%system%\" initialisé.";
-            case "mrMsgSystemReset": return "✅ Le système de rangs \"%system%\" a été réinitialisé.";
+            case "mrMsgSystemReset": return "✅ Le système de rangs \"%system%\" a été réinitialisé (%count% utilisateur(s) effacé(s)).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user% : Réinitialiser complètement \"%system%\" (%count% utilisateur(s)) ? Confirmez dans %seconds%s avec \"!resetRank confirm\" ou annulez avec \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Échec de la réinitialisation du système \"%system%\". Voir les logs Streamer.bot.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ La réinitialisation du système \"%system%\" a été annulée.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Aucune demande de réinitialisation en attente ou le délai a expiré.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Utilisation : !resetRank <Système> | Confirmer : !resetRank confirm | Annuler : !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Export pour \"%system%\" enregistré (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Import pour \"%system%\" terminé.";
             case "mrMsgUpdateAvailable": return "🔔 Mise à jour Multirank disponible ! Actuelle : v%currentVersion% → Nouvelle : v%latestVersion% | %url%";
@@ -3291,7 +3658,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "pts";
             case "mrMsgPermissionDenied": return "❌ %user%, você não tem permissão para usar este comando! (Apenas Moderadores/Broadcaster)";
             case "mrMsgSystemInitialized": return "✅ Sistema de ranques \"%system%\" inicializado.";
-            case "mrMsgSystemReset": return "✅ O sistema de ranques \"%system%\" foi redefinido.";
+            case "mrMsgSystemReset": return "✅ O sistema de ranques \"%system%\" foi redefinido (%count% usuário(s) limpo(s)).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: Redefinir completamente o sistema \"%system%\" (%count% usuário(s))? Confirme em %seconds%s com \"!resetRank confirm\" ou cancele com \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Falha ao redefinir o sistema de ranques \"%system%\". Veja os logs do Streamer.bot.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ A redefinição do sistema \"%system%\" foi cancelada.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Nenhuma solicitação de redefinição pendente ou o tempo expirou.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Uso: !resetRank <Sistema> | Confirmar: !resetRank confirm | Cancelar: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Exportação para \"%system%\" salva (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Importação para \"%system%\" concluída.";
             case "mrMsgUpdateAvailable": return "🔔 Atualização de Multirank disponível! Atual: v%currentVersion% → Nova: v%latestVersion% | %url%";
@@ -3324,7 +3696,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "puan";
             case "mrMsgPermissionDenied": return "❌ %user%, bu komutu kullanma yetkiniz yok! (Sadece Moderatörler/Yayıncı)";
             case "mrMsgSystemInitialized": return "✅ \"%system%\" rütbe sistemi başlatıldı.";
-            case "mrMsgSystemReset": return "✅ \"%system%\" rütbe sistemi sıfırlandı.";
+            case "mrMsgSystemReset": return "✅ \"%system%\" rütbe sistemi sıfırlandı (%count% kullanıcı temizlendi).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: \"%system%\" rütbe sistemi (%count% kullanıcı) tamamen sıfırlansın mı? %seconds% sn içinde \"!resetRank confirm\" ile onaylayın veya \"!resetRank cancel\" ile iptal edin.";
+            case "mrMsgSystemResetFailed": return "❌ \"%system%\" rütbe sistemi sıfırlanamadı. Ayrıntılar için Streamer.bot loglarını kontrol edin.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ \"%system%\" rütbe sistemini sıfırlama işlemi iptal edildi.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Bekleyen sıfırlama isteği yok veya onay süresi doldu.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Kullanım: !resetRank <Sistem> | Onayla: !resetRank confirm | İptal: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ \"%system%\" dışa aktarımı kaydedildi (%filePath%).";
             case "mrMsgImportSuccess": return "✅ \"%system%\" içe aktarımı tamamlandı.";
             case "mrMsgUpdateAvailable": return "🔔 Multirank güncellemesi mevcut! Mevcut: v%currentVersion% → Yeni: v%latestVersion% | %url%";
@@ -3357,7 +3734,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "ptn";
             case "mrMsgPermissionDenied": return "❌ %user%, je hebt geen rechten voor dit commando! (Alleen Moderators/Broadcaster)";
             case "mrMsgSystemInitialized": return "✅ Rangsysteem \"%system%\" geïnitialiseerd.";
-            case "mrMsgSystemReset": return "✅ Rangsysteem \"%system%\" is gereset.";
+            case "mrMsgSystemReset": return "✅ Rangsysteem \"%system%\" is gereset (%count% gebruiker(s) gewist).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: Rangsysteem \"%system%\" (%count% gebruiker(s)) echt volledig resetten? Bevestig binnen %seconds%s met \"!resetRank confirm\" of annuleer met \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Resetten van rangsysteem \"%system%\" mislukt. Controleer de Streamer.bot-logs.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ Resetten van rangsysteem \"%system%\" is geannuleerd.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Geen actief resetverzoek gevonden of de bevestigingstijd is verlopen.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Gebruik: !resetRank <Systeem> | Bevestigen: !resetRank confirm | Annuleren: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Export voor \"%system%\" opgeslagen (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Import voor \"%system%\" voltooid.";
             case "mrMsgUpdateAvailable": return "🔔 Multirank-update beschikbaar! Huidig: v%currentVersion% → Nieuw: v%latestVersion% | %url%";
@@ -3390,7 +3772,12 @@ public class CPHInline
             case "mrMsgPointsUnit": return "pkt";
             case "mrMsgPermissionDenied": return "❌ %user%, nie masz uprawnień do użycia tej komendy! (Tylko Moderatorzy/Streamer)";
             case "mrMsgSystemInitialized": return "✅ System rang \"%system%\" został zainicjalizowany.";
-            case "mrMsgSystemReset": return "✅ System rang \"%system%\" został zresetowany.";
+            case "mrMsgSystemReset": return "✅ System rang \"%system%\" został zresetowany (wyczyszczono %count% użytk.).";
+            case "mrMsgSystemResetConfirm": return "⚠️ @%user%: Czy na pewno całkowicie zresetować system \"%system%\" (%count% użytk.)? Potwierdź w ciągu %seconds%s wpisując \"!resetRank confirm\" lub anuluj przez \"!resetRank cancel\".";
+            case "mrMsgSystemResetFailed": return "❌ Nie udało się zresetować systemu rang \"%system%\". Sprawdź logi Streamer.bot.";
+            case "mrMsgSystemResetCancelled": return "ℹ️ Resetowanie systemu rang \"%system%\" zostało anulowane.";
+            case "mrMsgSystemResetNoPending": return "ℹ️ Brak oczekującego żądania resetu lub czas potwierdzenia wygasł.";
+            case "mrMsgSystemResetUsage": return "ℹ️ Użycie: !resetRank <System> | Potwierdź: !resetRank confirm | Anuluj: !resetRank cancel";
             case "mrMsgExportSuccess": return "✅ Eksport dla \"%system%\" zapisany (%filePath%).";
             case "mrMsgImportSuccess": return "✅ Import dla \"%system%\" zakończony.";
             case "mrMsgUpdateAvailable": return "🔔 Dostępna aktualizacja Multirank! Obecna: v%currentVersion% → Nowa: v%latestVersion% | %url%";
@@ -3810,10 +4197,11 @@ public class CPHInline
                     .Replace("%points%", "1250")
                     .Replace("%nextRank%", "Platin I")
                     .Replace("%pointsNeeded%", "250")
-                    .Replace("%system%", "GiveawayPoints")
+                    .Replace("%system%", "Giveaway")
                     .Replace("%unit%", "Punkte")
                     .Replace("%place%", "1")
-                    .Replace("%count%", "10")
+                    .Replace("%count%", "42")
+                    .Replace("%seconds%", ResetConfirmTimeoutSeconds.ToString(CultureInfo.InvariantCulture))
                     .Replace("%currentVersion%", ScriptVersion)
                     .Replace("%latestVersion%", "2.1.0")
                     .Replace("%filePath%", "plugins\\sbot_multirank\\updates\\2.1.0\\update.sb")
@@ -3877,7 +4265,7 @@ public class CPHInline
             string[] tokens = new string[]
             {
                 "%user%", "%rank%", "%points%", "%nextRank%", "%pointsNeeded%",
-                "%system%", "%unit%", "%place%", "%count%", "%currentVersion%", "%latestVersion%"
+                "%system%", "%unit%", "%place%", "%count%", "%seconds%", "%currentVersion%", "%latestVersion%"
             };
             for (int i = 0; i < tokens.Length; i++)
             {
@@ -4154,6 +4542,213 @@ public class CPHInline
             liveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             liveTimer.Tick += delegate { refreshLiveStatus(); };
             liveTimer.Start();
+
+            // Tab 5 (Left Bottom): Rangsystem zurücksetzen (Danger Zone)
+            var cmbResetSystem = (ComboBox)win.FindName("CmbResetSystem");
+            var txtResetCustomSystem = (TextBox)win.FindName("TxtResetCustomSystem");
+            var btnResetRefresh = (Button)win.FindName("BtnResetRefresh");
+            var bdResetInfo = (Border)win.FindName("BdResetInfo");
+            var txtResetInfo = (TextBlock)win.FindName("TxtResetInfo");
+            var btnResetSystem = (Button)win.FindName("BtnResetSystem");
+
+            const string CustomSystemTag = "__CUSTOM__";
+            bool resetBusy = false;
+
+            Func<string> getSelectedResetSystem = delegate
+            {
+                var item = cmbResetSystem.SelectedItem as ComboBoxItem;
+                string tag = item != null && item.Tag != null ? item.Tag.ToString() : "";
+                if (string.Equals(tag, CustomSystemTag, StringComparison.Ordinal))
+                    return (txtResetCustomSystem.Text ?? "").Trim();
+                return tag.Trim();
+            };
+
+            Action refreshResetInfoAsync = delegate
+            {
+                string target = getSelectedResetSystem();
+                if (string.IsNullOrEmpty(target))
+                {
+                    bdResetInfo.Background = BrushFromHex("#17171E");
+                    bdResetInfo.BorderBrush = BrushFromHex("#3E3E54");
+                    txtResetInfo.Foreground = BrushFromHex("#9A9AB0");
+                    txtResetInfo.Text = "Bitte ein Rangsystem auswählen oder eingeben.";
+                    return;
+                }
+
+                txtResetInfo.Foreground = BrushFromHex("#9A9AB0");
+                txtResetInfo.Text = "Prüfe System \"" + target + "\"...";
+
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    InspectRankSystem(target, out bool isInit, out int rankCount, out int userCount);
+                    if (isWindowClosed) return;
+                    try
+                    {
+                        win.Dispatcher.Invoke(new Action(delegate
+                        {
+                            if (isWindowClosed) return;
+                            if (!string.Equals(getSelectedResetSystem(), target, StringComparison.OrdinalIgnoreCase))
+                                return;
+
+                            if (isInit)
+                            {
+                                bdResetInfo.Background = BrushFromHex("#142B20");
+                                bdResetInfo.BorderBrush = BrushFromHex("#22C55E");
+                                txtResetInfo.Foreground = BrushFromHex("#86EFAC");
+                                txtResetInfo.Text = "Initialisiert (" + rankCount + " Ränge)  •  " + userCount + " User mit Punkten";
+                            }
+                            else if (userCount > 0)
+                            {
+                                bdResetInfo.Background = BrushFromHex("#2B2114");
+                                bdResetInfo.BorderBrush = BrushFromHex("#F59E0B");
+                                txtResetInfo.Foreground = BrushFromHex("#FCD34D");
+                                txtResetInfo.Text = "Nicht initialisiert  •  " + userCount + " User mit Punkten";
+                            }
+                            else
+                            {
+                                bdResetInfo.Background = BrushFromHex("#17171E");
+                                bdResetInfo.BorderBrush = BrushFromHex("#3E3E54");
+                                txtResetInfo.Foreground = BrushFromHex("#9A9AB0");
+                                txtResetInfo.Text = "Nicht initialisiert  •  0 User mit Punkten";
+                            }
+                        }));
+                    }
+                    catch { }
+                });
+            };
+
+            Action populateResetSystems = delegate
+            {
+                string prev = getSelectedResetSystem();
+                cmbResetSystem.Items.Clear();
+                List<string> known = GetKnownSystems(working);
+                int selectIdx = 0;
+                for (int i = 0; i < known.Count; i++)
+                {
+                    cmbResetSystem.Items.Add(new ComboBoxItem { Content = known[i], Tag = known[i] });
+                    if (!string.IsNullOrEmpty(prev) && string.Equals(known[i], prev, StringComparison.OrdinalIgnoreCase))
+                        selectIdx = i;
+                }
+                cmbResetSystem.Items.Add(new ComboBoxItem { Content = "✏️ Benutzerdefiniert...", Tag = CustomSystemTag });
+                cmbResetSystem.SelectedIndex = cmbResetSystem.Items.Count > 0 ? selectIdx : -1;
+            };
+
+            cmbResetSystem.SelectionChanged += delegate
+            {
+                var item = cmbResetSystem.SelectedItem as ComboBoxItem;
+                string tag = item != null && item.Tag != null ? item.Tag.ToString() : "";
+                bool isCustom = string.Equals(tag, CustomSystemTag, StringComparison.Ordinal);
+                txtResetCustomSystem.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+                refreshResetInfoAsync();
+            };
+
+            txtResetCustomSystem.TextChanged += delegate
+            {
+                if (txtResetCustomSystem.Visibility == Visibility.Visible)
+                    refreshResetInfoAsync();
+            };
+
+            btnResetRefresh.Click += delegate
+            {
+                populateResetSystems();
+                refreshResetInfoAsync();
+                txtFooterStatus.Text = "Rangsystem-Liste aktualisiert.";
+            };
+
+            btnResetSystem.Click += delegate
+            {
+                if (resetBusy) return;
+                string target = getSelectedResetSystem();
+                if (string.IsNullOrEmpty(target))
+                {
+                    MessageBox.Show(win, "Bitte wähle zuerst ein Rangsystem aus oder gib einen Systemnamen ein.",
+                        "Rangsystem zurücksetzen", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                string canonical = ResolveCanonicalSystemName(target, working);
+                InspectRankSystem(canonical, out bool isInit, out int rankCount, out int userCount);
+                if (!isInit && userCount == 0)
+                {
+                    MessageBox.Show(win, "Das Rangsystem \"" + canonical + "\" ist nicht initialisiert und enthält keine gespeicherten Benutzerpunkte.",
+                        "Rangsystem zurücksetzen", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                MessageBoxResult confirm = MessageBox.Show(
+                    win,
+                    "Möchtest du das Rangsystem \"" + canonical + "\" (" + userCount + " User mit Punkten) wirklich komplett zurücksetzen?\n\n"
+                    + "Alle gespeicherten Punkte und das Leaderboard dieses Systems werden unwiderruflich gelöscht.\n"
+                    + "(Die Rang-Definitionen selbst bleiben erhalten.)",
+                    "Rangsystem zurücksetzen — Bestätigung",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+
+                if (confirm != MessageBoxResult.Yes)
+                {
+                    txtFooterStatus.Text = "Reset für \"" + canonical + "\" abgebrochen.";
+                    return;
+                }
+
+                resetBusy = true;
+                btnResetSystem.IsEnabled = false;
+                btnResetRefresh.IsEnabled = false;
+                txtFooterStatus.Text = "Setze Rangsystem \"" + canonical + "\" zurück...";
+                string activeLang = NormalizeLanguage(working.Language);
+                bool sendChat = working.SendChatResponses;
+
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    bool ok = ResetSystemCore(canonical, out int clearedCount, out string errMsg);
+
+                    if (sendChat)
+                    {
+                        if (ok)
+                        {
+                            SafeSendMessage(Msg("mrMsgSystemReset", activeLang)
+                                .Replace("%system%", SanitizeUserName(canonical))
+                                .Replace("%count%", clearedCount.ToString(CultureInfo.InvariantCulture)));
+                        }
+                        else
+                        {
+                            SafeSendMessage(Msg("mrMsgSystemResetFailed", activeLang)
+                                .Replace("%system%", SanitizeUserName(canonical)));
+                        }
+                    }
+
+                    if (isWindowClosed) return;
+                    try
+                    {
+                        win.Dispatcher.Invoke(new Action(delegate
+                        {
+                            if (isWindowClosed) return;
+                            resetBusy = false;
+                            btnResetSystem.IsEnabled = true;
+                            btnResetRefresh.IsEnabled = true;
+                            refreshResetInfoAsync();
+
+                            if (ok)
+                            {
+                                txtFooterStatus.Text = "✅ Rangsystem \"" + canonical + "\" zurückgesetzt (" + clearedCount + " User geleert).";
+                                MessageBox.Show(win,
+                                    "Rangsystem \"" + canonical + "\" wurde erfolgreich zurückgesetzt.\nGeleerte User: " + clearedCount,
+                                    "Rangsystem zurückgesetzt", MessageBoxButton.OK, MessageBoxImage.Information);
+                            }
+                            else
+                            {
+                                txtFooterStatus.Text = "❌ Reset für \"" + canonical + "\" fehlgeschlagen.";
+                                MessageBox.Show(win,
+                                    "Fehler beim Zurücksetzen von \"" + canonical + "\":\n" + errMsg,
+                                    "Reset fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Error);
+                            }
+                        }));
+                    }
+                    catch { }
+                });
+            };
+
+            populateResetSystems();
+            refreshResetInfoAsync();
 
             // Tab 5: Changelog (async GitHub loader)
             var btnClDev = (Button)win.FindName("BtnClDev");
@@ -4956,21 +5551,53 @@ public class CPHInline
           <ColumnDefinition Width=""*""/>
         </Grid.ColumnDefinitions>
 
-        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
-          <StackPanel>
-            <DockPanel Margin=""0,0,0,8"">
-              <TextBlock Text=""📡 LIVE-STATUS"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
-              <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
-                <Ellipse x:Name=""EllLiveDot"" Width=""8"" Height=""8"" Fill=""#22C55E"" Margin=""0,0,6,0""/>
-                <TextBlock x:Name=""TxtLiveBadge"" Text=""BEREIT"" Foreground=""#4ADE80"" FontSize=""11.5"" FontWeight=""Bold""/>
+        <Grid Grid.Column=""0"">
+          <Grid.RowDefinitions>
+            <RowDefinition Height=""Auto""/>
+            <RowDefinition Height=""12""/>
+            <RowDefinition Height=""*""/>
+          </Grid.RowDefinitions>
+
+          <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"">
+            <StackPanel>
+              <DockPanel Margin=""0,0,0,8"">
+                <TextBlock Text=""📡 LIVE-STATUS"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
+                <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
+                  <Ellipse x:Name=""EllLiveDot"" Width=""8"" Height=""8"" Fill=""#22C55E"" Margin=""0,0,6,0""/>
+                  <TextBlock x:Name=""TxtLiveBadge"" Text=""BEREIT"" Foreground=""#4ADE80"" FontSize=""11.5"" FontWeight=""Bold""/>
+                </StackPanel>
+              </DockPanel>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,8"">
+                <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontFamily=""Consolas"" FontSize=""11.5"" TextWrapping=""Wrap"" LineHeight=""19""/>
+              </Border>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Row=""2"" Background=""#23232D"" BorderBrush=""#6B2A34"" BorderThickness=""1"" CornerRadius=""8"" Padding=""16,14"">
+            <DockPanel LastChildFill=""False"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <TextBlock Text=""⚠️ RANGSYSTEM ZURÜCKSETZEN"" Foreground=""#F87171"" FontWeight=""Bold"" FontSize=""12.5"" Margin=""0,0,0,8""/>
+                <TextBlock Text=""Rangsystem auswählen oder eingeben:"" FontSize=""12"" Margin=""0,0,0,6""/>
+                <Grid Margin=""0,0,0,8"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""8""/>
+                    <ColumnDefinition Width=""Auto""/>
+                  </Grid.ColumnDefinitions>
+                  <ComboBox x:Name=""CmbResetSystem"" Grid.Column=""0""/>
+                  <Button x:Name=""BtnResetRefresh"" Grid.Column=""2"" Content=""🔄"" Style=""{StaticResource DarkButton}"" Padding=""10,6"" ToolTip=""Rangsystem-Liste aktualisieren""/>
+                </Grid>
+                <TextBox x:Name=""TxtResetCustomSystem"" Style=""{StaticResource DarkTextBox}"" Visibility=""Collapsed"" Margin=""0,0,0,8""/>
+                <Border x:Name=""BdResetInfo"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,6"" Margin=""0,0,0,6"">
+                  <TextBlock x:Name=""TxtResetInfo"" Text=""Prüfe System..."" Foreground=""#9A9AB0"" FontSize=""11.5"" TextAlignment=""Center"" TextWrapping=""Wrap""/>
+                </Border>
+                <TextBlock Text=""Chat: !resetRank &lt;System&gt; → !resetRank confirm"" Style=""{StaticResource HintStyle}"" TextAlignment=""Center""/>
               </StackPanel>
+              <Button x:Name=""BtnResetSystem"" DockPanel.Dock=""Bottom"" Content=""🗑️ Rangsystem zurücksetzen"" Style=""{StaticResource DangerButton}"" Margin=""0,8,0,0""/>
             </DockPanel>
-            <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-            <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
-              <TextBlock x:Name=""TxtLiveBox"" Foreground=""#E8E8F4"" FontFamily=""Consolas"" FontSize=""12"" TextWrapping=""Wrap"" LineHeight=""21""/>
-            </Border>
-          </StackPanel>
-        </Border>
+          </Border>
+        </Grid>
 
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""False"">
