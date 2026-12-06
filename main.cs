@@ -75,6 +75,9 @@ public class CPHInline
     private const int MaxLeaderboardEntries = 100;
     private const int MaxTopPlaces = 25;
     private const int MaxRankDefinitions = 200;
+    private const int MaxMultiSystems = 10;
+    private const int DefaultMultiDelayMs = 300;
+    private const int MaxMultiDelayMs = 5000;
     private const int MaxReleaseJsonBytes = 512 * 1024;             // 512 KB
     private const int MaxChangelogJsonBytes = 512 * 1024;           // 512 KB
     private const int MaxImportDownloadBytes = 2 * 1024 * 1024;     // 2 MB
@@ -171,6 +174,16 @@ public class CPHInline
         public int Points { get; set; }
     }
 
+    public class MultiQueryPreset
+    {
+        public string Name { get; set; } = "default";
+        public string Systems { get; set; } = "Zelda, Giveaway";
+        public int TopPlaces { get; set; } = 10;
+        public int DelayMs { get; set; } = DefaultMultiDelayMs;
+        public bool SkipEmpty { get; set; } = false;
+        public bool SendChat { get; set; } = true;
+    }
+
     public class MultirankSettings
     {
         public string Language { get; set; } = "de";
@@ -181,6 +194,9 @@ public class CPHInline
         public bool CheckForUpdates { get; set; } = true;
         public bool UpdateNotifyChat { get; set; } = true;
         public string UpdateChannel { get; set; } = "stable";
+        public int MultiDefaultDelayMs { get; set; } = DefaultMultiDelayMs;
+        public bool MultiDefaultSkipEmpty { get; set; } = false;
+        public List<MultiQueryPreset> MultiPresets { get; set; } = new List<MultiQueryPreset>();
         public Dictionary<string, string> CustomMessages { get; set; } = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
@@ -284,6 +300,45 @@ public class CPHInline
         s.UpdateChannel = NormalizeUpdateChannel(s.UpdateChannel);
         if (s.BotGroupName == null) s.BotGroupName = "";
         if (s.BackupFolder == null) s.BackupFolder = "";
+        if (s.MultiDefaultDelayMs < 0) s.MultiDefaultDelayMs = 0;
+        if (s.MultiDefaultDelayMs > MaxMultiDelayMs) s.MultiDefaultDelayMs = MaxMultiDelayMs;
+        if (s.MultiPresets == null)
+            s.MultiPresets = new List<MultiQueryPreset>();
+
+        var cleanedPresets = new List<MultiQueryPreset>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < s.MultiPresets.Count; i++)
+        {
+            MultiQueryPreset p = s.MultiPresets[i];
+            if (p == null) continue;
+            string pName = (p.Name ?? "").Trim();
+            if (string.IsNullOrEmpty(pName))
+                pName = "preset_" + (cleanedPresets.Count + 1).ToString(CultureInfo.InvariantCulture);
+            if (!seenNames.Add(pName))
+                continue;
+            p.Name = pName;
+            p.Systems = (p.Systems ?? "").Trim();
+            if (p.TopPlaces < 1) p.TopPlaces = 1;
+            if (p.TopPlaces > MaxTopPlaces) p.TopPlaces = MaxTopPlaces;
+            if (p.DelayMs < 0) p.DelayMs = 0;
+            if (p.DelayMs > MaxMultiDelayMs) p.DelayMs = MaxMultiDelayMs;
+            cleanedPresets.Add(p);
+        }
+
+        if (cleanedPresets.Count == 0)
+        {
+            cleanedPresets.Add(new MultiQueryPreset
+            {
+                Name = "default",
+                Systems = "Zelda, Giveaway",
+                TopPlaces = 10,
+                DelayMs = s.MultiDefaultDelayMs,
+                SkipEmpty = s.MultiDefaultSkipEmpty,
+                SendChat = true
+            });
+        }
+        s.MultiPresets = cleanedPresets;
+
         if (s.CustomMessages == null)
             s.CustomMessages = new Dictionary<string, string>(StringComparer.Ordinal);
     }
@@ -467,11 +522,11 @@ public class CPHInline
     }
 
     // =========================================================================
-    // ENTRY POINT 2: QUERY USER RANK & POINTS (e.g. !gs [@user])
+    // ENTRY POINT 2: QUERY USER RANK & POINTS (e.g. !gs [@user] / !rank [@user])
     // =========================================================================
     public bool Execute()
     {
-        return QueryUserRankInternal(true);
+        return QueryUserRankInternal(true, false);
     }
 
     // =========================================================================
@@ -479,10 +534,100 @@ public class CPHInline
     // =========================================================================
     public bool GetUserRankSilent()
     {
-        return QueryUserRankInternal(false);
+        return QueryUserRankInternal(false, false);
     }
 
-    private bool QueryUserRankInternal(bool sendChatMessage)
+    // =========================================================================
+    // ENTRY POINT 2c: MULTI-SYSTEM USER RANK (e.g. !rank = !zrank + !gs)
+    // =========================================================================
+    public bool GetMultiUserRank()
+    {
+        return QueryUserRankInternal(true, true);
+    }
+
+    // =========================================================================
+    // ENTRY POINT 2d: MULTI-SYSTEM USER RANK SILENTLY (SUBACTION ARGUMENTS ONLY)
+    // =========================================================================
+    public bool GetMultiUserRankSilent()
+    {
+        return QueryUserRankInternal(false, true);
+    }
+
+    private bool QuerySingleUserRank(
+        string targetUser,
+        string systemName,
+        string lang,
+        out string currentRank,
+        out int currentPoints,
+        out string nextRankName,
+        out int pointsNeeded,
+        out int nextRankPoints,
+        out int maxRankPoints,
+        out bool isMaxRank,
+        out string chatMessage,
+        out bool isInitialized)
+    {
+        string varName = "watchtimePoints_" + systemName;
+        List<RankData> ranks = LoadRanksDescending(systemName);
+        if (ranks == null || ranks.Count == 0)
+        {
+            CPH.LogWarn(LogTag + " Rank system '" + SanitizeLogText(systemName) + "' is not initialized.");
+            isInitialized = false;
+            currentRank = Msg("mrMsgNoRank", lang);
+            currentPoints = 0;
+            nextRankName = "";
+            pointsNeeded = 0;
+            nextRankPoints = 0;
+            maxRankPoints = 0;
+            isMaxRank = false;
+            chatMessage = Msg("mrMsgSystemNotFound", lang).Replace("%system%", SanitizeUserName(systemName));
+            return true;
+        }
+
+        isInitialized = true;
+        currentPoints = GetUserPointsSafe(targetUser, varName);
+        currentRank = Msg("mrMsgNoRank", lang);
+        for (int i = 0; i < ranks.Count; i++)
+        {
+            if (currentPoints >= ranks[i].Points)
+            {
+                currentRank = ranks[i].Rank;
+                break;
+            }
+        }
+
+        // ranks is sorted descending, so the lowest rank above currentPoints is the last matching item
+        RankData nextRankData = null;
+        for (int i = ranks.Count - 1; i >= 0; i--)
+        {
+            if (ranks[i].Points > currentPoints)
+            {
+                nextRankData = ranks[i];
+                break;
+            }
+        }
+
+        isMaxRank = nextRankData == null;
+        nextRankName = nextRankData != null ? nextRankData.Rank : Msg("mrMsgMaxRank", lang);
+        pointsNeeded = nextRankData != null ? (nextRankData.Points - currentPoints) : 0;
+        nextRankPoints = nextRankData != null ? nextRankData.Points : 0;
+        maxRankPoints = ranks[0].Points;
+
+        string templateKey = nextRankData != null ? "mrMsgUserRank" : "mrMsgUserRankMax";
+        chatMessage = Msg(templateKey, lang)
+            .Replace("%user%", SanitizeUserName(targetUser))
+            .Replace("%targetUser%", SanitizeUserName(targetUser))
+            .Replace("%system%", SanitizeUserName(systemName))
+            .Replace("%points%", currentPoints.ToString(CultureInfo.InvariantCulture))
+            .Replace("%currentPoints%", currentPoints.ToString(CultureInfo.InvariantCulture))
+            .Replace("%rank%", currentRank)
+            .Replace("%currentRank%", currentRank)
+            .Replace("%nextRank%", nextRankName)
+            .Replace("%pointsNeeded%", pointsNeeded.ToString(CultureInfo.InvariantCulture));
+        return true;
+    }
+
+    private bool QueryUserRankInternal(bool sendChatMessage, bool preferDefaultPreset)
     {
         try
         {
@@ -513,82 +658,74 @@ public class CPHInline
                 return false;
             }
 
-            string systemName = GetSystemName();
-            string varName = "watchtimePoints_" + systemName;
+            ResolveMultiQueryConfig(
+                preferDefaultPreset,
+                out List<string> systems,
+                out int unusedTopPlaces,
+                out int delayMs,
+                out bool skipEmpty,
+                out bool presetSendChat);
 
-            List<RankData> ranks = LoadRanksDescending(systemName);
-            if (ranks == null || ranks.Count == 0)
-            {
-                CPH.LogWarn(LogTag + " Rank system '" + SanitizeLogText(systemName) + "' is not initialized.");
-                string notFoundMsg = Msg("mrMsgSystemNotFound", lang).Replace("%system%", SanitizeUserName(systemName));
-                CPH.SetArgument("targetUser", targetUser);
-                CPH.SetArgument("currentRank", Msg("mrMsgNoRank", lang));
-                CPH.SetArgument("currentPoints", 0);
-                CPH.SetArgument("nextRank", "");
-                CPH.SetArgument("pointsNeeded", 0);
-                CPH.SetArgument("nextRankPoints", 0);
-                CPH.SetArgument("maxRankPoints", 0);
-                CPH.SetArgument("isMaxRank", false);
-                CPH.SetArgument("rankOutput", notFoundMsg);
-                if (sendChatMessage && ShouldSendChatResponses())
-                    SafeSendMessage(notFoundMsg);
-                if (sendChatMessage)
-                    TryRunScheduledUpdateCheck(lang);
-                return true;
-            }
-
-            int currentPoints = GetUserPointsSafe(targetUser, varName);
-            string currentRank = Msg("mrMsgNoRank", lang);
-            for (int i = 0; i < ranks.Count; i++)
-            {
-                if (currentPoints >= ranks[i].Points)
-                {
-                    currentRank = ranks[i].Rank;
-                    break;
-                }
-            }
-
-            // ranks is sorted descending, so the lowest rank above currentPoints is the last matching item
-            RankData nextRankData = null;
-            for (int i = ranks.Count - 1; i >= 0; i--)
-            {
-                if (ranks[i].Points > currentPoints)
-                {
-                    nextRankData = ranks[i];
-                    break;
-                }
-            }
-
-            bool isMaxRank = nextRankData == null;
-            string nextRankName = nextRankData != null ? nextRankData.Rank : Msg("mrMsgMaxRank", lang);
-            int pointsNeeded = nextRankData != null ? (nextRankData.Points - currentPoints) : 0;
-            int nextRankPoints = nextRankData != null ? nextRankData.Points : 0;
-            int maxRankPoints = ranks[0].Points;
-
-            string templateKey = nextRankData != null ? "mrMsgUserRank" : "mrMsgUserRankMax";
-            string chatMessage = Msg(templateKey, lang)
-                .Replace("%user%", SanitizeUserName(targetUser))
-                .Replace("%targetUser%", SanitizeUserName(targetUser))
-                .Replace("%system%", SanitizeUserName(systemName))
-                .Replace("%points%", currentPoints.ToString(CultureInfo.InvariantCulture))
-                .Replace("%currentPoints%", currentPoints.ToString(CultureInfo.InvariantCulture))
-                .Replace("%rank%", currentRank)
-                .Replace("%currentRank%", currentRank)
-                .Replace("%nextRank%", nextRankName)
-                .Replace("%pointsNeeded%", pointsNeeded.ToString(CultureInfo.InvariantCulture));
+            bool shouldSendChat = sendChatMessage && presetSendChat && ShouldSendChatResponses();
+            bool isMulti = systems.Count > 1;
+            var allOutputs = new List<string>();
+            int sentCount = 0;
 
             CPH.SetArgument("targetUser", targetUser);
-            CPH.SetArgument("currentRank", currentRank);
-            CPH.SetArgument("currentPoints", currentPoints);
-            CPH.SetArgument("nextRank", nextRankName);
-            CPH.SetArgument("pointsNeeded", pointsNeeded);
-            CPH.SetArgument("nextRankPoints", nextRankPoints);
-            CPH.SetArgument("maxRankPoints", maxRankPoints);
-            CPH.SetArgument("isMaxRank", isMaxRank);
-            CPH.SetArgument("rankOutput", chatMessage);
+            CPH.SetArgument("rankSystemCount", systems.Count);
+            CPH.SetArgument("rankSystems", string.Join(",", systems.ToArray()));
 
-            if (sendChatMessage && ShouldSendChatResponses())
-                SafeSendMessage(chatMessage);
+            for (int i = 0; i < systems.Count; i++)
+            {
+                string systemName = systems[i];
+                QuerySingleUserRank(
+                    targetUser,
+                    systemName,
+                    lang,
+                    out string currentRank,
+                    out int currentPoints,
+                    out string nextRankName,
+                    out int pointsNeeded,
+                    out int nextRankPoints,
+                    out int maxRankPoints,
+                    out bool isMaxRank,
+                    out string chatMessage,
+                    out bool isInitialized);
+
+                string suffix = SanitizeArgKeySuffix(systemName);
+                CPH.SetArgument("currentRank_" + suffix, currentRank);
+                CPH.SetArgument("currentPoints_" + suffix, currentPoints);
+                CPH.SetArgument("nextRank_" + suffix, nextRankName);
+                CPH.SetArgument("pointsNeeded_" + suffix, pointsNeeded);
+                CPH.SetArgument("nextRankPoints_" + suffix, nextRankPoints);
+                CPH.SetArgument("maxRankPoints_" + suffix, maxRankPoints);
+                CPH.SetArgument("isMaxRank_" + suffix, isMaxRank);
+                CPH.SetArgument("rankOutput_" + suffix, chatMessage);
+
+                if (i == 0)
+                {
+                    CPH.SetArgument("currentRank", currentRank);
+                    CPH.SetArgument("currentPoints", currentPoints);
+                    CPH.SetArgument("nextRank", nextRankName);
+                    CPH.SetArgument("pointsNeeded", pointsNeeded);
+                    CPH.SetArgument("nextRankPoints", nextRankPoints);
+                    CPH.SetArgument("maxRankPoints", maxRankPoints);
+                    CPH.SetArgument("isMaxRank", isMaxRank);
+                }
+
+                if (!skipEmpty || isInitialized || !isMulti)
+                    allOutputs.Add(chatMessage);
+
+                if (shouldSendChat && (!skipEmpty || isInitialized))
+                {
+                    if (sentCount > 0 && delayMs > 0)
+                        CPH.Wait(delayMs);
+                    SafeSendMessage(chatMessage);
+                    sentCount++;
+                }
+            }
+
+            CPH.SetArgument("rankOutput", allOutputs.Count == 1 ? allOutputs[0] : string.Join(" || ", allOutputs.ToArray()));
 
             if (sendChatMessage)
                 TryRunScheduledUpdateCheck(lang);
@@ -606,68 +743,129 @@ public class CPHInline
     // =========================================================================
     public bool getLeaderboard()
     {
+        return QueryLeaderboardInternal(false);
+    }
+
+    // =========================================================================
+    // ENTRY POINT 3b: MULTI-SYSTEM LEADERBOARD OUTPUT (e.g. !top10 = !top10z + !top10gs)
+    // =========================================================================
+    public bool getMultiLeaderboard()
+    {
+        return QueryLeaderboardInternal(true);
+    }
+
+    private bool QuerySingleLeaderboard(
+        string systemName,
+        int topPlaces,
+        string lang,
+        out string leaderboardOutput,
+        out string chatMessage,
+        out bool hasEntries)
+    {
+        List<LeaderboardEntry> lb;
+        lock (StateLock)
+        {
+            lb = LoadLeaderboardUnsafe(systemName);
+        }
+
+        if (lb == null || lb.Count == 0)
+        {
+            hasEntries = false;
+            leaderboardOutput = Msg("mrMsgLeaderboardEmpty", lang).Replace("%system%", SanitizeUserName(systemName));
+            chatMessage = leaderboardOutput;
+            return true;
+        }
+
+        hasEntries = true;
+        int count = Math.Min(topPlaces, lb.Count);
+        string entryTemplate = Msg("mrMsgLeaderboardEntry", lang);
+        string pointsUnit = Msg("mrMsgPointsUnit", lang);
+        StringBuilder sb = new StringBuilder();
+
+        for (int i = 0; i < count; i++)
+        {
+            if (i > 0) sb.Append(" | ");
+            string entryText = entryTemplate
+                .Replace("%pos%", (i + 1).ToString(CultureInfo.InvariantCulture))
+                .Replace("%user%", SanitizeUserName(lb[i].Username))
+                .Replace("%points%", lb[i].Points.ToString(CultureInfo.InvariantCulture))
+                .Replace("%unit%", pointsUnit);
+            sb.Append(entryText);
+        }
+
+        leaderboardOutput = sb.ToString();
+        chatMessage = Msg("mrMsgLeaderboardHeader", lang)
+            .Replace("%top%", count.ToString(CultureInfo.InvariantCulture))
+            .Replace("%topPlaces%", topPlaces.ToString(CultureInfo.InvariantCulture))
+            .Replace("%system%", SanitizeUserName(systemName))
+            .Replace("%entries%", leaderboardOutput)
+            .Replace("%leaderboardOutput%", leaderboardOutput);
+        return true;
+    }
+
+    private bool QueryLeaderboardInternal(bool preferDefaultPreset)
+    {
         try
         {
             string lang = GetLanguage();
             SyncSettingsFromArgs(lang);
 
-            string systemName = GetSystemName();
-            int topPlaces = GetArgInt("topPlaces", 10);
-            if (topPlaces < 1) topPlaces = 1;
-            if (topPlaces > MaxTopPlaces) topPlaces = MaxTopPlaces;
+            ResolveMultiQueryConfig(
+                preferDefaultPreset,
+                out List<string> systems,
+                out int topPlaces,
+                out int delayMs,
+                out bool skipEmpty,
+                out bool presetSendChat);
 
-            List<LeaderboardEntry> lb;
-            lock (StateLock)
-            {
-                lb = LoadLeaderboardUnsafe(systemName);
-            }
+            bool shouldSendChat = presetSendChat && ShouldSendChatResponses();
+            bool isMulti = systems.Count > 1;
+            var allOutputs = new List<string>();
+            var allMessages = new List<string>();
+            int sentCount = 0;
 
-            string leaderboardOutput;
-            string chatMessage;
-            if (lb == null || lb.Count == 0)
-            {
-                leaderboardOutput = Msg("mrMsgLeaderboardEmpty", lang).Replace("%system%", SanitizeUserName(systemName));
-                chatMessage = leaderboardOutput;
-            }
-            else
-            {
-                int count = Math.Min(topPlaces, lb.Count);
-                string entryTemplate = Msg("mrMsgLeaderboardEntry", lang);
-                string pointsUnit = Msg("mrMsgPointsUnit", lang);
-                StringBuilder sb = new StringBuilder();
+            CPH.SetArgument("leaderboardSystemCount", systems.Count);
+            CPH.SetArgument("leaderboardSystems", string.Join(",", systems.ToArray()));
 
-                for (int i = 0; i < count; i++)
+            for (int i = 0; i < systems.Count; i++)
+            {
+                string systemName = systems[i];
+                QuerySingleLeaderboard(
+                    systemName,
+                    topPlaces,
+                    lang,
+                    out string leaderboardOutput,
+                    out string chatMessage,
+                    out bool hasEntries);
+
+                string suffix = SanitizeArgKeySuffix(systemName);
+                CPH.SetArgument("leaderboardOutput_" + suffix, leaderboardOutput);
+                CPH.SetArgument("leaderboardMessage_" + suffix, chatMessage);
+
+                if (!skipEmpty || hasEntries || !isMulti)
                 {
-                    if (i > 0) sb.Append(" | ");
-                    string entryText = entryTemplate
-                        .Replace("%pos%", (i + 1).ToString(CultureInfo.InvariantCulture))
-                        .Replace("%user%", SanitizeUserName(lb[i].Username))
-                        .Replace("%points%", lb[i].Points.ToString(CultureInfo.InvariantCulture))
-                        .Replace("%unit%", pointsUnit);
-                    sb.Append(entryText);
+                    allOutputs.Add(leaderboardOutput);
+                    allMessages.Add(chatMessage);
                 }
 
-                leaderboardOutput = sb.ToString();
-                chatMessage = Msg("mrMsgLeaderboardHeader", lang)
-                    .Replace("%top%", count.ToString(CultureInfo.InvariantCulture))
-                    .Replace("%topPlaces%", topPlaces.ToString(CultureInfo.InvariantCulture))
-                    .Replace("%system%", SanitizeUserName(systemName))
-                    .Replace("%entries%", leaderboardOutput)
-                    .Replace("%leaderboardOutput%", leaderboardOutput);
+                if (shouldSendChat && (!skipEmpty || hasEntries))
+                {
+                    if (sentCount > 0 && delayMs > 0)
+                        CPH.Wait(delayMs);
+                    SafeSendMessage(chatMessage);
+                    sentCount++;
+                }
             }
 
-            CPH.SetArgument("leaderboardOutput", leaderboardOutput);
-            CPH.SetArgument("leaderboardMessage", chatMessage);
-
-            if (ShouldSendChatResponses())
-                SafeSendMessage(chatMessage);
+            CPH.SetArgument("leaderboardOutput", allOutputs.Count == 1 ? allOutputs[0] : string.Join(" || ", allOutputs.ToArray()));
+            CPH.SetArgument("leaderboardMessage", allMessages.Count == 1 ? allMessages[0] : string.Join(" || ", allMessages.ToArray()));
 
             TryRunScheduledUpdateCheck(lang);
             return true;
         }
         catch (Exception ex)
         {
-            CPH.LogError(LogTag + " Error in getLeaderboard: " + SanitizeLogText(ex.Message));
+            CPH.LogError(LogTag + " Error in " + (preferDefaultPreset ? "getMultiLeaderboard" : "getLeaderboard") + ": " + SanitizeLogText(ex.Message));
             return false;
         }
     }
@@ -1763,6 +1961,123 @@ public class CPHInline
     {
         string name = GetArgString("rankSystemName");
         return !string.IsNullOrEmpty(name) ? name : "Rank_Giveaway";
+    }
+
+    private MultiQueryPreset FindMultiPreset(MultirankSettings settings, string presetName)
+    {
+        if (settings == null || settings.MultiPresets == null || settings.MultiPresets.Count == 0)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(presetName))
+        {
+            string trimmed = presetName.Trim();
+            for (int i = 0; i < settings.MultiPresets.Count; i++)
+            {
+                MultiQueryPreset p = settings.MultiPresets[i];
+                if (p != null && string.Equals(p.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+            CPH.LogWarn(LogTag + " Multi-query preset '" + SanitizeLogText(trimmed) + "' not found; falling back to default.");
+        }
+
+        for (int i = 0; i < settings.MultiPresets.Count; i++)
+        {
+            MultiQueryPreset p = settings.MultiPresets[i];
+            if (p != null && string.Equals(p.Name, "default", StringComparison.OrdinalIgnoreCase))
+                return p;
+        }
+        return settings.MultiPresets[0];
+    }
+
+    private void ResolveMultiQueryConfig(
+        bool preferDefaultPreset,
+        out List<string> systems,
+        out int topPlaces,
+        out int delayMs,
+        out bool skipEmpty,
+        out bool presetSendChat)
+    {
+        MultirankSettings settings = GetSettings();
+        string argPreset = GetArgString("multiPreset");
+        string argMultiSystems = GetArgString("rankSystemNames");
+        string argSingleSystem = GetArgString("rankSystemName");
+
+        MultiQueryPreset preset = null;
+        if (!string.IsNullOrEmpty(argPreset))
+        {
+            preset = FindMultiPreset(settings, argPreset);
+        }
+        else if (preferDefaultPreset && string.IsNullOrEmpty(argMultiSystems) && string.IsNullOrEmpty(argSingleSystem))
+        {
+            preset = FindMultiPreset(settings, "default");
+        }
+
+        topPlaces = preset != null ? preset.TopPlaces : 10;
+        delayMs = preset != null ? preset.DelayMs : settings.MultiDefaultDelayMs;
+        skipEmpty = preset != null ? preset.SkipEmpty : settings.MultiDefaultSkipEmpty;
+        presetSendChat = preset != null ? preset.SendChat : true;
+
+        string rawSystems = preset != null ? (preset.Systems ?? "") : "";
+        if (!string.IsNullOrEmpty(argMultiSystems))
+            rawSystems = argMultiSystems;
+        else if (string.IsNullOrEmpty(rawSystems))
+            rawSystems = argSingleSystem;
+
+        if (!string.IsNullOrEmpty(GetArgString("topPlaces")))
+            topPlaces = GetArgInt("topPlaces", topPlaces);
+        if (!string.IsNullOrEmpty(GetArgString("multiDelayMs")))
+            delayMs = GetArgInt("multiDelayMs", delayMs);
+        if (!string.IsNullOrEmpty(GetArgString("multiSkipEmpty")))
+            skipEmpty = GetArgBool("multiSkipEmpty", skipEmpty);
+
+        if (topPlaces < 1) topPlaces = 1;
+        if (topPlaces > MaxTopPlaces) topPlaces = MaxTopPlaces;
+        if (delayMs < 0) delayMs = 0;
+        if (delayMs > MaxMultiDelayMs) delayMs = MaxMultiDelayMs;
+
+        systems = ParseSystemNames(rawSystems);
+    }
+
+    private static List<string> ParseSystemNames(string raw)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            string[] parts = raw.Split(new char[] { ',', ';', '|' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string trimmed = parts[i].Trim();
+                if (string.IsNullOrEmpty(trimmed)) continue;
+                if (!seen.Add(trimmed)) continue;
+                result.Add(trimmed);
+                if (result.Count >= MaxMultiSystems)
+                    break;
+            }
+        }
+
+        if (result.Count == 0)
+            result.Add("Rank_Giveaway");
+
+        return result;
+    }
+
+    private static string SanitizeArgKeySuffix(string systemName)
+    {
+        if (string.IsNullOrWhiteSpace(systemName))
+            return "System";
+        var sb = new StringBuilder(systemName.Length);
+        for (int i = 0; i < systemName.Length; i++)
+        {
+            char c = systemName[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+                sb.Append(c);
+            else if (c == ' ' || c == '-')
+                sb.Append('_');
+        }
+        string cleaned = sb.ToString();
+        return string.IsNullOrEmpty(cleaned) ? "System" : cleaned;
     }
 
     private List<RankData> LoadRanksDescending(string systemName)
@@ -3218,14 +3533,15 @@ public class CPHInline
             var txtChanBadge = (TextBlock)win.FindName("TxtChanBadge");
             txtVerBadge.Text = "v" + ScriptVersion;
 
-            // Nav buttons & Tab panels
+            // Nav buttons & Tab panels (6-Tab Schema)
             var navBtns = new Button[]
             {
                 (Button)win.FindName("NavBtn0"),
                 (Button)win.FindName("NavBtn1"),
                 (Button)win.FindName("NavBtn2"),
                 (Button)win.FindName("NavBtn3"),
-                (Button)win.FindName("NavBtn4")
+                (Button)win.FindName("NavBtn4"),
+                (Button)win.FindName("NavBtn5")
             };
             var tabPanels = new UIElement[]
             {
@@ -3233,7 +3549,8 @@ public class CPHInline
                 (UIElement)win.FindName("TabPanel1"),
                 (UIElement)win.FindName("TabPanel2"),
                 (UIElement)win.FindName("TabPanel3"),
-                (UIElement)win.FindName("TabPanel4")
+                (UIElement)win.FindName("TabPanel4"),
+                (UIElement)win.FindName("TabPanel5")
             };
 
             Action onChangelogTabSelected = null;
@@ -3247,7 +3564,7 @@ public class CPHInline
                     navBtns[i].Foreground = (i == idx) ? BrushFromHex("#FFFFFF") : BrushFromHex("#9A9AB0");
                     navBtns[i].BorderBrush = (i == idx) ? BrushFromHex("#9146FF") : Brushes.Transparent;
                 }
-                if (idx == 4 && onChangelogTabSelected != null)
+                if (idx == 5 && onChangelogTabSelected != null)
                     onChangelogTabSelected();
             };
 
@@ -3273,7 +3590,179 @@ public class CPHInline
             txtBackupFolder.Text = working.BackupFolder ?? "";
             chkDebug.IsChecked = working.Debug;
 
-            // Tab 2: Sprache & Texte
+            // Tab 2: Multi-Abfragen
+            var lstMultiPresets = (ListBox)win.FindName("LstMultiPresets");
+            var btnMultiAdd = (Button)win.FindName("BtnMultiAdd");
+            var btnMultiDelete = (Button)win.FindName("BtnMultiDelete");
+            var txtMultiDefaultDelay = (TextBox)win.FindName("TxtMultiDefaultDelay");
+            var chkMultiDefaultSkipEmpty = (CheckBox)win.FindName("ChkMultiDefaultSkipEmpty");
+            var txtMultiName = (TextBox)win.FindName("TxtMultiName");
+            var txtMultiSystems = (TextBox)win.FindName("TxtMultiSystems");
+            var txtMultiTopPlaces = (TextBox)win.FindName("TxtMultiTopPlaces");
+            var txtMultiDelayMs = (TextBox)win.FindName("TxtMultiDelayMs");
+            var chkMultiSkipEmpty = (CheckBox)win.FindName("ChkMultiSkipEmpty");
+            var chkMultiSendChat = (CheckBox)win.FindName("ChkMultiSendChat");
+            var txtMultiUsageHint = (TextBlock)win.FindName("TxtMultiUsageHint");
+
+            txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
+            chkMultiDefaultSkipEmpty.IsChecked = working.MultiDefaultSkipEmpty;
+
+            bool suppressMultiChange = false;
+
+            Action updateMultiUsageHint = delegate
+            {
+                int idx = lstMultiPresets.SelectedIndex;
+                if (idx < 0 || idx >= working.MultiPresets.Count)
+                {
+                    txtMultiUsageHint.Text = "Kein Preset ausgewählt.";
+                    return;
+                }
+                MultiQueryPreset p = working.MultiPresets[idx];
+                List<string> parsed = ParseSystemNames(p.Systems);
+                string firstSuffix = SanitizeArgKeySuffix(parsed[0]);
+                string pName = string.IsNullOrWhiteSpace(p.Name) ? "default" : p.Name.Trim();
+                txtMultiUsageHint.Text =
+                    "Streamer.bot Action-Argument:  multiPreset = " + pName + "\n" +
+                    "Methoden:  getMultiLeaderboard  |  GetMultiUserRank  |  GetMultiUserRankSilent\n" +
+                    "Aktive Systeme (" + parsed.Count + "):  " + string.Join(" → ", parsed.ToArray()) + "\n" +
+                    "Beispiel-Variablen:  %leaderboardOutput_" + firstSuffix + "%  |  %currentRank_" + firstSuffix + "%";
+            };
+
+            Action<int> refreshMultiPresetList = delegate(int selectIndex)
+            {
+                suppressMultiChange = true;
+                lstMultiPresets.Items.Clear();
+                for (int i = 0; i < working.MultiPresets.Count; i++)
+                {
+                    MultiQueryPreset p = working.MultiPresets[i];
+                    string label = string.IsNullOrWhiteSpace(p.Name) ? ("preset_" + (i + 1)) : p.Name.Trim();
+                    lstMultiPresets.Items.Add(label);
+                }
+                if (lstMultiPresets.Items.Count > 0)
+                {
+                    if (selectIndex < 0) selectIndex = 0;
+                    if (selectIndex >= lstMultiPresets.Items.Count) selectIndex = lstMultiPresets.Items.Count - 1;
+                    lstMultiPresets.SelectedIndex = selectIndex;
+                }
+                suppressMultiChange = false;
+            };
+
+            Action loadSelectedMultiPreset = delegate
+            {
+                int idx = lstMultiPresets.SelectedIndex;
+                if (idx < 0 || idx >= working.MultiPresets.Count) return;
+                MultiQueryPreset p = working.MultiPresets[idx];
+                suppressMultiChange = true;
+                txtMultiName.Text = p.Name ?? "";
+                txtMultiSystems.Text = p.Systems ?? "";
+                txtMultiTopPlaces.Text = p.TopPlaces.ToString(CultureInfo.InvariantCulture);
+                txtMultiDelayMs.Text = p.DelayMs.ToString(CultureInfo.InvariantCulture);
+                chkMultiSkipEmpty.IsChecked = p.SkipEmpty;
+                chkMultiSendChat.IsChecked = p.SendChat;
+                btnMultiDelete.IsEnabled = working.MultiPresets.Count > 1;
+                suppressMultiChange = false;
+                updateMultiUsageHint();
+            };
+
+            Action saveCurrentMultiPresetFields = delegate
+            {
+                if (suppressMultiChange) return;
+                int idx = lstMultiPresets.SelectedIndex;
+                if (idx < 0 || idx >= working.MultiPresets.Count) return;
+                MultiQueryPreset p = working.MultiPresets[idx];
+                p.Name = (txtMultiName.Text ?? "").Trim();
+                p.Systems = txtMultiSystems.Text ?? "";
+                if (int.TryParse((txtMultiTopPlaces.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedTop))
+                {
+                    if (parsedTop < 1) parsedTop = 1;
+                    if (parsedTop > MaxTopPlaces) parsedTop = MaxTopPlaces;
+                    p.TopPlaces = parsedTop;
+                }
+                if (int.TryParse((txtMultiDelayMs.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedDelay))
+                {
+                    if (parsedDelay < 0) parsedDelay = 0;
+                    if (parsedDelay > MaxMultiDelayMs) parsedDelay = MaxMultiDelayMs;
+                    p.DelayMs = parsedDelay;
+                }
+                p.SkipEmpty = chkMultiSkipEmpty.IsChecked == true;
+                p.SendChat = chkMultiSendChat.IsChecked == true;
+
+                string displayName = string.IsNullOrWhiteSpace(p.Name) ? ("preset_" + (idx + 1)) : p.Name;
+                if (idx < lstMultiPresets.Items.Count && !string.Equals(lstMultiPresets.Items[idx] as string, displayName, StringComparison.Ordinal))
+                {
+                    suppressMultiChange = true;
+                    lstMultiPresets.Items[idx] = displayName;
+                    lstMultiPresets.SelectedIndex = idx;
+                    suppressMultiChange = false;
+                }
+                updateMultiUsageHint();
+            };
+
+            lstMultiPresets.SelectionChanged += delegate
+            {
+                if (!suppressMultiChange)
+                    loadSelectedMultiPreset();
+            };
+            txtMultiName.TextChanged += delegate { saveCurrentMultiPresetFields(); };
+            txtMultiSystems.TextChanged += delegate { saveCurrentMultiPresetFields(); };
+            txtMultiTopPlaces.TextChanged += delegate { saveCurrentMultiPresetFields(); };
+            txtMultiDelayMs.TextChanged += delegate { saveCurrentMultiPresetFields(); };
+            chkMultiSkipEmpty.Checked += delegate { saveCurrentMultiPresetFields(); };
+            chkMultiSkipEmpty.Unchecked += delegate { saveCurrentMultiPresetFields(); };
+            chkMultiSendChat.Checked += delegate { saveCurrentMultiPresetFields(); };
+            chkMultiSendChat.Unchecked += delegate { saveCurrentMultiPresetFields(); };
+
+            btnMultiAdd.Click += delegate
+            {
+                int num = working.MultiPresets.Count + 1;
+                string newName = "preset_" + num.ToString(CultureInfo.InvariantCulture);
+                var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < working.MultiPresets.Count; i++)
+                    existing.Add(working.MultiPresets[i].Name ?? "");
+                while (existing.Contains(newName))
+                {
+                    num++;
+                    newName = "preset_" + num.ToString(CultureInfo.InvariantCulture);
+                }
+
+                int defDelay = working.MultiDefaultDelayMs;
+                if (int.TryParse((txtMultiDefaultDelay.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedDefDelay))
+                {
+                    if (parsedDefDelay < 0) parsedDefDelay = 0;
+                    if (parsedDefDelay > MaxMultiDelayMs) parsedDefDelay = MaxMultiDelayMs;
+                    defDelay = parsedDefDelay;
+                }
+
+                working.MultiPresets.Add(new MultiQueryPreset
+                {
+                    Name = newName,
+                    Systems = "Zelda, Giveaway",
+                    TopPlaces = 10,
+                    DelayMs = defDelay,
+                    SkipEmpty = chkMultiDefaultSkipEmpty.IsChecked == true,
+                    SendChat = true
+                });
+                refreshMultiPresetList(working.MultiPresets.Count - 1);
+                loadSelectedMultiPreset();
+                txtFooterStatus.Text = "Neues Multi-Abfrage-Preset '" + newName + "' hinzugefügt (noch nicht gespeichert).";
+            };
+
+            btnMultiDelete.Click += delegate
+            {
+                if (working.MultiPresets.Count <= 1) return;
+                int idx = lstMultiPresets.SelectedIndex;
+                if (idx < 0 || idx >= working.MultiPresets.Count) return;
+                string removedName = working.MultiPresets[idx].Name;
+                working.MultiPresets.RemoveAt(idx);
+                refreshMultiPresetList(idx > 0 ? idx - 1 : 0);
+                loadSelectedMultiPreset();
+                txtFooterStatus.Text = "Preset '" + removedName + "' entfernt (Änderungen mit Speichern übernehmen).";
+            };
+
+            refreshMultiPresetList(0);
+            loadSelectedMultiPreset();
+
+            // Tab 3: Sprache & Texte
             var cmbLang = (ComboBox)win.FindName("CmbLang");
             var btnCopyTemplate = (Button)win.FindName("BtnCopyTemplate");
             var lstMsgKeys = (ListBox)win.FindName("LstMsgKeys");
@@ -3808,6 +4297,7 @@ public class CPHInline
             // Save & Cancel
             btnSave.Click += delegate
             {
+                saveCurrentMultiPresetFields();
                 working.SendChatResponses = chkSendChat.IsChecked == true;
                 working.BotGroupName = (txtBotGroup.Text ?? "").Trim();
                 working.BackupFolder = (txtBackupFolder.Text ?? "").Trim();
@@ -3816,8 +4306,15 @@ public class CPHInline
                 working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
                 working.Language = getSelectedLangCode();
                 working.UpdateChannel = (rbChanDev.IsChecked == true) ? "dev" : "stable";
+                if (int.TryParse((txtMultiDefaultDelay.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int defDelay))
+                    working.MultiDefaultDelayMs = defDelay;
+                working.MultiDefaultSkipEmpty = chkMultiDefaultSkipEmpty.IsChecked == true;
 
+                int prevMultiIdx = lstMultiPresets.SelectedIndex;
                 SaveSettings(working);
+                txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
+                refreshMultiPresetList(prevMultiIdx);
+                loadSelectedMultiPreset();
                 txtFooterStatus.Text = "✅ Gespeichert in plugins\\" + GitHubRepoName + "\\data\\settings.json";
                 refreshLiveStatus();
             };
@@ -3996,6 +4493,33 @@ public class CPHInline
               </Trigger>
               <Trigger Property=""IsEnabled"" Value=""False"">
                 <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.5""/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key=""DangerButton"" TargetType=""Button"">
+      <Setter Property=""Background"" Value=""#3B181E""/>
+      <Setter Property=""Foreground"" Value=""#F87171""/>
+      <Setter Property=""BorderBrush"" Value=""#B91C1C""/>
+      <Setter Property=""BorderThickness"" Value=""1""/>
+      <Setter Property=""FontWeight"" Value=""SemiBold""/>
+      <Setter Property=""Padding"" Value=""12,7""/>
+      <Setter Property=""Cursor"" Value=""Hand""/>
+      <Setter Property=""Template"">
+        <Setter.Value>
+          <ControlTemplate TargetType=""Button"">
+            <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""{TemplateBinding BorderThickness}"" CornerRadius=""6"" Padding=""{TemplateBinding Padding}"">
+              <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property=""IsMouseOver"" Value=""True"">
+                <Setter TargetName=""bd"" Property=""Background"" Value=""#522028""/>
+              </Trigger>
+              <Trigger Property=""IsEnabled"" Value=""False"">
+                <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.45""/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -4186,10 +4710,11 @@ public class CPHInline
     <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgNav}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""12,0"">
       <StackPanel Orientation=""Horizontal"">
         <Button x:Name=""NavBtn0"" Content=""1. Allgemein"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn1"" Content=""2. Sprache &amp; Texte"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn2"" Content=""3. Update &amp; Kanal"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn3"" Content=""4. System &amp; Status"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn4"" Content=""5. Changelog"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn1"" Content=""2. Multi-Abfragen"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn2"" Content=""3. Sprache &amp; Texte"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn3"" Content=""4. Update &amp; Kanal"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn4"" Content=""5. System &amp; Status"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn5"" Content=""6. Changelog"" Style=""{StaticResource NavButton}""/>
       </StackPanel>
     </Border>
 
@@ -4240,7 +4765,7 @@ public class CPHInline
             <TextBlock Text=""🏆 RANGSYSTEME &amp; BEFEHLE"" Style=""{StaticResource CardTitleStyle}""/>
             <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
             <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
-              <TextBlock Text=""Multirank unterstützt beliebig viele parallele Rang- &amp; Punktesysteme (z. B. GiveawayPoints, ZeldaRanks).&#10;&#10;Jedes System wird über seine eigenen Streamer.bot-Actions (Init, Timer, Rank, Leaderboard, Set/Reset, Export/Import) gesteuert."" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              <TextBlock Text=""Multirank unterstützt beliebig viele parallele Rang- &amp; Punktesysteme (z. B. Giveaway, Zelda).&#10;&#10;Mit Multi-Abfragen (!top10 / !rank) lassen sich mehrere Systeme gleichzeitig über benannte Presets (Tab 2) oder das Argument rankSystemNames abfragen."" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
             </Border>
             <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
               <TextBlock Text=""Broadcaster-Update-Befehle:&#10;• !multirankUpdate — Prüft auf neue Version&#10;• !multirankGetUpdate [full] [stable|dev] — Lädt update.sb / import.sb herunter"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
@@ -4249,8 +4774,84 @@ public class CPHInline
         </Border>
       </Grid>
 
-      <!-- TAB 2: SPRACHE & TEXTE -->
+      <!-- TAB 2: MULTI-ABFRAGEN -->
       <Grid x:Name=""TabPanel1"" Visibility=""Collapsed"">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width=""260""/>
+          <ColumnDefinition Width=""14""/>
+          <ColumnDefinition Width=""*""/>
+        </Grid.ColumnDefinitions>
+
+        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""True"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""📋 MULTI-ABFRAGE-PRESETS"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <Grid Margin=""0,0,0,10"">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width=""*""/>
+                  <ColumnDefinition Width=""8""/>
+                  <ColumnDefinition Width=""*""/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name=""BtnMultiAdd"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
+                <Button x:Name=""BtnMultiDelete"" Grid.Column=""2"" Content=""🗑️ Löschen"" Style=""{StaticResource DangerButton}"" Padding=""8,6""/>
+              </Grid>
+            </StackPanel>
+
+            <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,12,0,0"">
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+              <TextBlock Text=""⚙️ GLOBALE MULTI-DEFAULTS"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""Standard-Pause zwischen Nachrichten (ms)"" FontSize=""12"" Margin=""0,0,0,4""/>
+              <TextBox x:Name=""TxtMultiDefaultDelay"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+              <CheckBox x:Name=""ChkMultiDefaultSkipEmpty"" Content=""Leere Systeme standardmäßig überspringen"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
+            </StackPanel>
+
+            <ListBox x:Name=""LstMultiPresets"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
+          </DockPanel>
+        </Border>
+
+        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+          <DockPanel LastChildFill=""False"">
+            <StackPanel DockPanel.Dock=""Top"">
+              <TextBlock Text=""✏️ PRESET-KONFIGURATION (!top10 / !rank)"" Style=""{StaticResource CardTitleStyle}""/>
+              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+
+              <TextBlock Text=""Preset-Name (für Action-Argument multiPreset)"" Margin=""0,0,0,4""/>
+              <TextBox x:Name=""TxtMultiName"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+
+              <TextBlock Text=""Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)"" Margin=""0,0,0,4""/>
+              <TextBox x:Name=""TxtMultiSystems"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
+              <TextBlock Text=""Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,12""/>
+
+              <Grid Margin=""0,0,0,12"">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width=""*""/>
+                  <ColumnDefinition Width=""14""/>
+                  <ColumnDefinition Width=""*""/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column=""0"">
+                  <TextBlock Text=""Top-Plätze für Leaderboard (1–25)"" Margin=""0,0,0,4""/>
+                  <TextBox x:Name=""TxtMultiTopPlaces"" Style=""{StaticResource DarkTextBox}""/>
+                </StackPanel>
+                <StackPanel Grid.Column=""2"">
+                  <TextBlock Text=""Pause zwischen Chat-Nachrichten (0–5000 ms)"" Margin=""0,0,0,4""/>
+                  <TextBox x:Name=""TxtMultiDelayMs"" Style=""{StaticResource DarkTextBox}""/>
+                </StackPanel>
+              </Grid>
+
+              <CheckBox x:Name=""ChkMultiSkipEmpty"" Content=""Leere / nicht initialisierte Systeme im Chat überspringen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
+              <CheckBox x:Name=""ChkMultiSendChat"" Content=""Chat-Ausgabe für dieses Preset aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
+            </StackPanel>
+
+            <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
+              <TextBlock x:Name=""TxtMultiUsageHint"" Foreground=""#D0D0E4"" FontFamily=""Consolas"" FontSize=""11.5"" TextWrapping=""Wrap"" LineHeight=""18""/>
+            </Border>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <!-- TAB 3: SPRACHE & TEXTE -->
+      <Grid x:Name=""TabPanel2"" Visibility=""Collapsed"">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width=""240""/>
           <ColumnDefinition Width=""14""/>
@@ -4286,8 +4887,8 @@ public class CPHInline
         </Border>
       </Grid>
 
-      <!-- TAB 3: UPDATE & KANAL (CANONICAL 2-COLUMN LAYOUT) -->
-      <Grid x:Name=""TabPanel2"" Visibility=""Collapsed"">
+      <!-- TAB 4: UPDATE & KANAL (CANONICAL 2-COLUMN LAYOUT) -->
+      <Grid x:Name=""TabPanel3"" Visibility=""Collapsed"">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width=""*""/>
           <ColumnDefinition Width=""16""/>
@@ -4347,8 +4948,8 @@ public class CPHInline
         </Border>
       </Grid>
 
-      <!-- TAB 4: SYSTEM & STATUS -->
-      <Grid x:Name=""TabPanel3"" Visibility=""Collapsed"">
+      <!-- TAB 5: SYSTEM & STATUS -->
+      <Grid x:Name=""TabPanel4"" Visibility=""Collapsed"">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width=""*""/>
           <ColumnDefinition Width=""16""/>
@@ -4400,8 +5001,8 @@ public class CPHInline
         </Border>
       </Grid>
 
-      <!-- TAB 5: CHANGELOG -->
-      <Border x:Name=""TabPanel4"" Visibility=""Collapsed"" Style=""{StaticResource CardStyle}"">
+      <!-- TAB 6: CHANGELOG -->
+      <Border x:Name=""TabPanel5"" Visibility=""Collapsed"" Style=""{StaticResource CardStyle}"">
         <DockPanel LastChildFill=""True"">
           <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,10"">
             <StackPanel Orientation=""Horizontal"">

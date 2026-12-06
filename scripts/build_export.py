@@ -741,6 +741,40 @@ def build_all():
         ],
     )
 
+    # Example 3: Multi-System Queries (!top10 & !rank — configured via GUI Tab 2 'Multi-Abfragen')
+    grp_multi = "[Multirank] Example - Multi-System"
+    cmd_multi_lb_id = gid("cmd:top10")
+    cmd_multi_rank_id = gid("cmd:rank")
+
+    act_multi_lb = make_action(
+        gid("action:multi:lb"),
+        "[Multirank] Command - Multi Leaderboard (Zelda + Giveaway)",
+        grp_multi,
+        [
+            sa_run_action("multi:lb:cfg", cfg_id, 0),
+            sa_run_action("multi:lb:lang", lang_id, 1),
+            sa_group("multi:lb:grp", "Multi-Leaderboard Settings (configured via Settings GUI Tab 2)", 2, [
+                sa_set_arg("multi:lb:preset", "multiPreset", "default", 0),
+            ], "#B31DA2FF"),
+            sa_exec_method("multi:lb:exec", "getMultiLeaderboard", 3),
+        ],
+        triggers=[trig_cmd("multi:lb:trig", cmd_multi_lb_id)],
+    )
+    act_multi_rank = make_action(
+        gid("action:multi:rank"),
+        "[Multirank] Command - Multi User Rank (Zelda + Giveaway)",
+        grp_multi,
+        [
+            sa_run_action("multi:rank:cfg", cfg_id, 0),
+            sa_run_action("multi:rank:lang", lang_id, 1),
+            sa_group("multi:rank:grp", "Multi-Rank Settings (configured via Settings GUI Tab 2)", 2, [
+                sa_set_arg("multi:rank:preset", "multiPreset", "default", 0),
+            ], "#B31DA2FF"),
+            sa_exec_method("multi:rank:exec", "GetMultiUserRank", 3),
+        ],
+        triggers=[trig_cmd("multi:rank:trig", cmd_multi_rank_id)],
+    )
+
     commands = [
         make_command(cmd_update_id, "[Multirank] Update Check", "!multirankUpdate", "[Multirank] Update", enabled=True),
         make_command(cmd_getupdate_id, "[Multirank] Get Update", "!multirankGetUpdate", "[Multirank] Update", enabled=True),
@@ -749,6 +783,8 @@ def build_all():
         make_command(CMD_SET_GIVEAWAY_ID, "[Multirank] Set Points (Giveaway)", "!setGwPoints", "[Multirank] Commands", enabled=True),
         make_command(cmd_rank_zelda_id, "[Multirank] Rank (Zelda)", "!zrank", "[Multirank] Commands", enabled=True),
         make_command(CMD_LB_ZELDA_ID, "[Multirank] Leaderboard (Zelda)", "!top10z", "[Multirank] Commands", enabled=True),
+        make_command(cmd_multi_lb_id, "[Multirank] Multi Leaderboard (Zelda + Giveaway)", "!top10", "[Multirank] Commands", enabled=True),
+        make_command(cmd_multi_rank_id, "[Multirank] Multi User Rank (Zelda + Giveaway)", "!rank", "[Multirank] Commands", enabled=True),
     ]
 
     act_settings_gui = build_settings_gui_action()
@@ -758,7 +794,7 @@ def build_all():
             "name": "sbot_multirank (Full Setup)",
             "author": "NEoShadow02",
             "version": VERSION,
-            "description": "Multirank System for Streamer.bot with native WPF Dark-Mode Settings GUI, 8-language i18n, multiple independent rank systems, leaderboards, backup/restore, and GitHub Dual-Channel 1-click updater.",
+            "description": "Multirank System for Streamer.bot with native WPF Dark-Mode Settings GUI, 8-language i18n, multiple independent rank systems, multi-system queries, leaderboards, backup/restore, and GitHub Dual-Channel 1-click updater.",
             "autoRunAction": None,
             "minimumVersion": None,
         },
@@ -789,6 +825,8 @@ def build_all():
                 act_export_z,
                 act_import_z,
                 act_rebuild_z,
+                act_multi_lb,
+                act_multi_rank,
             ],
             "queues": [],
             "commands": commands,
