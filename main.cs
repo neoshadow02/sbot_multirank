@@ -4306,6 +4306,7 @@ public class CPHInline
             var chkNotifyChat = (CheckBox)win.FindName("ChkNotifyChat");
             var bdUpdBanner = (Border)win.FindName("BdUpdBanner");
             var txtUpdBannerVer = (TextBlock)win.FindName("TxtUpdBannerVer");
+            var txtUpdBannerRemote = (TextBlock)win.FindName("TxtUpdBannerRemote");
             var txtUpdBannerStatus = (TextBlock)win.FindName("TxtUpdBannerStatus");
             var btnCheckNow = (Button)win.FindName("BtnCheckNow");
             var btnDlUpdate = (Button)win.FindName("BtnDlUpdate");
@@ -4327,64 +4328,139 @@ public class CPHInline
                 txtUpdBannerVer.Text = "v" + ScriptVersion + (isDev ? " (DEV)" : " (STABLE)");
             };
 
+            Action<string> styleUpdateBanner = delegate(string state)
+            {
+                if (state == "ok")
+                {
+                    bdUpdBanner.Background = BrushFromHex("#142B20");
+                    bdUpdBanner.BorderBrush = BrushFromHex("#22C55E");
+                    txtUpdBannerVer.Foreground = BrushFromHex("#4ADE80");
+                    txtUpdBannerRemote.Foreground = BrushFromHex("#86EFAC");
+                    txtUpdBannerStatus.Foreground = BrushFromHex("#D0F5E0");
+                }
+                else if (state == "outdated")
+                {
+                    bdUpdBanner.Background = BrushFromHex("#2E161B");
+                    bdUpdBanner.BorderBrush = BrushFromHex("#EF4444");
+                    txtUpdBannerVer.Foreground = BrushFromHex("#F87171");
+                    txtUpdBannerRemote.Foreground = BrushFromHex("#FCA5A5");
+                    txtUpdBannerStatus.Foreground = BrushFromHex("#FECACA");
+                }
+                else
+                {
+                    bdUpdBanner.Background = BrushFromHex("#2E2414");
+                    bdUpdBanner.BorderBrush = BrushFromHex("#F59E0B");
+                    txtUpdBannerVer.Foreground = BrushFromHex("#FCD34D");
+                    txtUpdBannerRemote.Foreground = BrushFromHex("#FCD34D");
+                    txtUpdBannerStatus.Foreground = BrushFromHex("#FDE68A");
+                }
+            };
+
+            int updateCheckSeq = 0;
+
+            Action<string, bool> runAsyncUpdateCheck = delegate(string selChan, bool showFooterStatus)
+            {
+                string normChan = string.Equals(selChan, "dev", StringComparison.OrdinalIgnoreCase) ? "dev" : "stable";
+                int mySeq = ++updateCheckSeq;
+
+                styleUpdateBanner("unknown");
+                txtUpdBannerVer.Text = "v" + ScriptVersion + " (" + normChan.ToUpperInvariant() + ")";
+                txtUpdBannerRemote.Text = "Remote-Version: wird geprüft...";
+                txtUpdBannerStatus.Text = "Automatischer Abgleich mit GitHub läuft...";
+                btnCheckNow.IsEnabled = false;
+                if (showFooterStatus)
+                    txtFooterStatus.Text = "Prüfe GitHub auf Updates (" + normChan + ")...";
+
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    UpdateCheckResult res;
+                    try
+                    {
+                        res = CheckForUpdateInternal(normChan);
+                    }
+                    catch (Exception ex)
+                    {
+                        res = new UpdateCheckResult
+                        {
+                            Success = false,
+                            Channel = normChan,
+                            ErrorMessage = SanitizeLogText(ex.Message)
+                        };
+                    }
+
+                    if (isWindowClosed) return;
+                    try
+                    {
+                        win.Dispatcher.Invoke(new Action(delegate
+                        {
+                            if (isWindowClosed || mySeq != updateCheckSeq) return;
+                            btnCheckNow.IsEnabled = true;
+                            txtUpdBannerVer.Text = "v" + ScriptVersion + " (" + normChan.ToUpperInvariant() + ")";
+
+                            if (res == null || !res.Success)
+                            {
+                                string errMsg = SanitizeLogText(res != null && !string.IsNullOrWhiteSpace(res.ErrorMessage) ? res.ErrorMessage : "Netzwerk-/GitHub-Fehler");
+                                styleUpdateBanner("unknown");
+                                txtUpdBannerRemote.Text = "Remote-Version: unbekannt";
+                                txtUpdBannerStatus.Text = "Status unbekannt (" + errMsg + ")";
+                                if (showFooterStatus)
+                                    txtFooterStatus.Text = "Update-Prüfung fehlgeschlagen: " + errMsg;
+                                return;
+                            }
+
+                            string remoteRaw = (res.LatestLabel ?? "").Trim();
+                            string remoteFmt = string.IsNullOrEmpty(remoteRaw)
+                                ? "unbekannt"
+                                : (remoteRaw.StartsWith("v", StringComparison.OrdinalIgnoreCase) || remoteRaw.StartsWith("dev-", StringComparison.OrdinalIgnoreCase)
+                                    ? remoteRaw
+                                    : "v" + remoteRaw);
+                            txtUpdBannerRemote.Text = "Remote-Version: " + remoteFmt;
+
+                            if (res.UpdateAvailable)
+                            {
+                                styleUpdateBanner("outdated");
+                                txtUpdBannerStatus.Text = "Update erforderlich! Neue Version auf GitHub verfügbar.";
+                                if (showFooterStatus)
+                                    txtFooterStatus.Text = "Update verfügbar: " + remoteFmt;
+                            }
+                            else
+                            {
+                                styleUpdateBanner("ok");
+                                txtUpdBannerStatus.Text = "Aktuell — du nutzt die neueste Version.";
+                                if (showFooterStatus)
+                                    txtFooterStatus.Text = "Aktuell (" + remoteFmt + ").";
+                            }
+                        }));
+                    }
+                    catch { }
+                });
+            };
+
             if (string.Equals(working.UpdateChannel, "dev", StringComparison.OrdinalIgnoreCase))
                 rbChanDev.IsChecked = true;
             else
                 rbChanStable.IsChecked = true;
             updateChannelUi();
 
-            rbChanStable.Checked += delegate { working.UpdateChannel = "stable"; updateChannelUi(); };
-            rbChanDev.Checked += delegate { working.UpdateChannel = "dev"; updateChannelUi(); };
-
-            Action<bool, string, string> setUpdBanner = delegate(bool isOutdated, string verText, string statusText)
+            rbChanStable.Checked += delegate
             {
-                txtUpdBannerVer.Text = verText;
-                txtUpdBannerStatus.Text = statusText;
-                if (isOutdated)
-                {
-                    bdUpdBanner.Background = BrushFromHex("#2E161B");
-                    bdUpdBanner.BorderBrush = BrushFromHex("#EF4444");
-                    txtUpdBannerVer.Foreground = BrushFromHex("#F87171");
-                }
-                else
-                {
-                    bdUpdBanner.Background = BrushFromHex("#142B20");
-                    bdUpdBanner.BorderBrush = BrushFromHex("#22C55E");
-                    txtUpdBannerVer.Foreground = BrushFromHex("#4ADE80");
-                }
+                working.UpdateChannel = "stable";
+                updateChannelUi();
+                runAsyncUpdateCheck("stable", false);
             };
+            rbChanDev.Checked += delegate
+            {
+                working.UpdateChannel = "dev";
+                updateChannelUi();
+                runAsyncUpdateCheck("dev", false);
+            };
+
+            // Automatically check GitHub remote version on GUI startup (async, non-blocking)
+            runAsyncUpdateCheck(working.UpdateChannel, false);
 
             btnCheckNow.Click += delegate
             {
-                string chan = working.UpdateChannel;
-                btnCheckNow.IsEnabled = false;
-                txtUpdBannerStatus.Text = "Prüfe GitHub (" + chan + ")...";
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    UpdateCheckResult res = CheckForUpdateInternal(chan);
-                    if (isWindowClosed) return;
-                    try
-                    {
-                        win.Dispatcher.Invoke(new Action(delegate
-                        {
-                            if (isWindowClosed) return;
-                            btnCheckNow.IsEnabled = true;
-                            if (!res.Success)
-                            {
-                                setUpdBanner(true, "v" + ScriptVersion + " (" + chan.ToUpperInvariant() + ")", "Fehler: " + res.ErrorMessage);
-                            }
-                            else if (res.UpdateAvailable)
-                            {
-                                setUpdBanner(true, "v" + ScriptVersion + " → v" + res.LatestLabel, "Update verfügbar auf Kanal '" + res.Channel + "'!");
-                            }
-                            else
-                            {
-                                setUpdBanner(false, "v" + ScriptVersion + " (" + res.Channel.ToUpperInvariant() + ")", "Aktuell! Neueste Version: v" + res.LatestLabel);
-                            }
-                        }));
-                    }
-                    catch { }
-                });
+                runAsyncUpdateCheck(working.UpdateChannel, true);
             };
 
             btnDlUpdate.Click += delegate
@@ -4404,12 +4480,16 @@ public class CPHInline
                             btnDlUpdate.IsEnabled = true;
                             if (!res.Success)
                             {
-                                setUpdBanner(true, "v" + ScriptVersion, "Download fehlgeschlagen: " + res.ErrorMessage);
+                                styleUpdateBanner("outdated");
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " (" + chan.ToUpperInvariant() + ")";
+                                txtUpdBannerStatus.Text = "Download fehlgeschlagen: " + res.ErrorMessage;
                             }
                             else
                             {
                                 string clipHint = res.CopiedToClipboard ? " (in Zwischenablage kopiert!)" : "";
-                                setUpdBanner(false, "v" + res.TargetLabel + " geladen", "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint);
+                                styleUpdateBanner("ok");
+                                txtUpdBannerVer.Text = "v" + res.TargetLabel + " geladen";
+                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint;
                             }
                         }));
                     }
@@ -4433,12 +4513,16 @@ public class CPHInline
                             btnRollback.IsEnabled = true;
                             if (!res.Success)
                             {
-                                setUpdBanner(true, "v" + ScriptVersion, "Rollback fehlgeschlagen: " + res.ErrorMessage);
+                                styleUpdateBanner("outdated");
+                                txtUpdBannerVer.Text = "v" + ScriptVersion + " (STABLE)";
+                                txtUpdBannerStatus.Text = "Rollback fehlgeschlagen: " + res.ErrorMessage;
                             }
                             else
                             {
                                 string clipHint = res.CopiedToClipboard ? " (in Zwischenablage kopiert!)" : "";
-                                setUpdBanner(false, "Rollback: v" + res.TargetLabel, "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint);
+                                styleUpdateBanner("ok");
+                                txtUpdBannerVer.Text = "Rollback: v" + res.TargetLabel;
+                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint;
                             }
                         }));
                     }
@@ -5456,9 +5540,9 @@ public class CPHInline
     </Style>
 
     <Style x:Key=""AmberButton"" TargetType=""Button"">
-      <Setter Property=""Background"" Value=""#3A2B12""/>
-      <Setter Property=""Foreground"" Value=""#FBBF24""/>
-      <Setter Property=""BorderBrush"" Value=""#B47409""/>
+      <Setter Property=""Background"" Value=""#2E2414""/>
+      <Setter Property=""Foreground"" Value=""#FCD34D""/>
+      <Setter Property=""BorderBrush"" Value=""#F59E0B""/>
       <Setter Property=""BorderThickness"" Value=""1""/>
       <Setter Property=""FontWeight"" Value=""SemiBold""/>
       <Setter Property=""Padding"" Value=""14,8""/>
@@ -6036,11 +6120,12 @@ public class CPHInline
               <TextBlock Text=""🚀 UPDATE-STEUERUNG"" Style=""{StaticResource CardTitleStyle}""/>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
-              <Border x:Name=""BdUpdBanner"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
+              <Border x:Name=""BdUpdBanner"" Background=""#2E2414"" BorderBrush=""#F59E0B"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
                 <StackPanel>
                   <TextBlock Text=""Installierte Version:"" Style=""{StaticResource HintStyle}""/>
-                  <TextBlock x:Name=""TxtUpdBannerVer"" Text=""v2.0.0-dev (STABLE)"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#C49BFF"" Margin=""0,2,0,4""/>
-                  <TextBlock x:Name=""TxtUpdBannerStatus"" Text=""Bereit für Update-Prüfung."" Foreground=""#D0D0E4"" FontSize=""12"" TextWrapping=""Wrap""/>
+                  <TextBlock x:Name=""TxtUpdBannerVer"" Text=""v2.0.0-dev (STABLE)"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#FCD34D"" Margin=""0,2,0,2""/>
+                  <TextBlock x:Name=""TxtUpdBannerRemote"" Text=""Remote-Version: wird geprüft..."" Foreground=""#FCD34D"" FontSize=""12"" Margin=""0,0,0,2""/>
+                  <TextBlock x:Name=""TxtUpdBannerStatus"" Text=""Automatischer Abgleich mit GitHub läuft..."" Foreground=""#FDE68A"" FontSize=""12"" TextWrapping=""Wrap""/>
                 </StackPanel>
               </Border>
 
