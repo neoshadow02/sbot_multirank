@@ -5324,7 +5324,7 @@ public class CPHInline
                     for (int i = 0; i < known.Count; i++) addSys(known[i]);
                 }
             }
-            MultirankSettings cur = LoadSettings();
+            MultirankSettings cur = GetSettings();
             if (cur != null && cur.MultiPresets != null)
             {
                 for (int i = 0; i < cur.MultiPresets.Count; i++)

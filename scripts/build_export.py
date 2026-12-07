@@ -290,7 +290,13 @@ def build_settings_gui_action() -> dict:
             sa_comment("gui:comment", "Opens the native WPF Dark-Mode Settings GUI (click Test on the Test trigger)", 0, "#9146FF"),
             sa_exec_method("gui:exec", "OpenSettingsGui", 1),
         ],
-        triggers=[trig_simple("trig:settings:gui:test", 702, True)],
+        triggers=[{
+            "variables": {},
+            "id": gid("trig:settings:gui:test"),
+            "type": 702,
+            "enabled": True,
+            "exclusions": [],
+        }],
     )
 
 
