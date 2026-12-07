@@ -25,6 +25,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -58,6 +59,9 @@ public class CPHInline
     private const string PluginUpdatesFolderName = "updates";
     private const string PluginDataFolderName = "data";
     private const string DefaultBackupFolderName = "backups";
+    private const string DefaultExportsFolderName = "exports";
+    private const string CoreCSharpSubActionId = "90af9575-aa1c-4402-8697-8fe24bd61c0f";
+    private const string DefaultQueueId = "00000000-0000-0000-0000-000000000000";
     private const string SettingsFileName = "settings.json";
     private const int SettingsBackupKeepCount = 10;
     private const string PluginReadmeLinkFileName = "readme.lnk";
@@ -143,6 +147,10 @@ public class CPHInline
         "mrMsgSystemNotFound",
         "mrMsgPointsSet",
         "mrMsgPointsReset",
+        "mrMsgPointsAdded",
+        "mrMsgPointsRemoved",
+        "mrMsgPointsRemovedReset",
+        "mrMsgMissingTargetUser",
         "mrMsgInvalidPoints",
         "mrMsgLeaderboardHeader",
         "mrMsgLeaderboardEmpty",
@@ -1028,6 +1036,7 @@ public class CPHInline
                 List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
                 UpsertLeaderboardEntryInMemory(lb, targetUser, pointsToSet, targetUserId);
                 SaveLeaderboardUnsafe(systemName, lb);
+                RegisterKnownSystemUnsafe(systemName);
             }
 
             CPH.LogInfo(LogTag + " User '" + SanitizeLogText(targetUser) + "' manually set to " + pointsToSet + " pts (system: '" + SanitizeLogText(systemName) + "').");
@@ -1049,6 +1058,207 @@ public class CPHInline
             CPH.LogError(LogTag + " Error in setWatchPoints: " + SanitizeLogText(ex.Message));
             return false;
         }
+    }
+
+    // =========================================================================
+    // ENTRY POINT 5B: ADD / REMOVE POINTS MANUALLY (Chat Command: Mod/Broadcaster,
+    //                 Redeem / Run Action: any triggering user or targetUser)
+    // =========================================================================
+    public bool AddPoints()
+    {
+        return addPoints();
+    }
+
+    public bool addPoints()
+    {
+        try
+        {
+            string lang = GetLanguage();
+            SyncSettingsFromArgs(lang);
+
+            bool isChatCommand = !string.IsNullOrEmpty(GetArgString("command")) || !string.IsNullOrEmpty(GetArgString("commandId"));
+            bool requireAdmin = GetArgBool("requireAdmin", isChatCommand);
+            bool silent = GetArgBool("silent", false) || GetArgBool("pointsSilent", false);
+            bool sendChat = ShouldSendChatResponses() && !silent;
+
+            string callerName = GetArgString("user");
+            if (string.IsNullOrEmpty(callerName))
+                callerName = GetArgString("userName");
+            if (string.IsNullOrEmpty(callerName))
+                callerName = "Admin";
+
+            if (requireAdmin && !HasAdminPermission(out string permCaller))
+            {
+                string denyName = !string.IsNullOrEmpty(permCaller) ? permCaller : callerName;
+                CPH.SetArgument("pointsSuccess", false);
+                if (sendChat)
+                    SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(denyName)));
+                return true;
+            }
+
+            // 1. Ziel-User bestimmen (Variante B: Chat-Command verlangt expliziten User;
+            //    Redeem / Run Action nutzt targetUser oder Fallback auf Ausloeser)
+            string targetUser = "";
+            string rawTargetArg = GetArgString("targetUser");
+            if (!string.IsNullOrEmpty(rawTargetArg) && !IsUnexpandedPlaceholder(rawTargetArg))
+                targetUser = rawTargetArg.TrimStart('@').Trim();
+
+            if (string.IsNullOrEmpty(targetUser))
+            {
+                string rawInput0 = GetArgString("input0");
+                if (!string.IsNullOrEmpty(rawInput0) && !IsUnexpandedPlaceholder(rawInput0))
+                    targetUser = rawInput0.TrimStart('@').Trim();
+            }
+
+            if (isChatCommand)
+            {
+                if (string.IsNullOrEmpty(targetUser) || TryParseInt(targetUser, out _))
+                {
+                    string missingMsg = Msg("mrMsgMissingTargetUser", lang)
+                        .Replace("%user%", SanitizeUserName(callerName));
+                    CPH.LogWarn(LogTag + " addPoints aborted: missing targetUser in chat command.");
+                    CPH.SetArgument("pointsSuccess", false);
+                    CPH.SetArgument("pointsMessage", missingMsg);
+                    if (sendChat)
+                        SafeSendMessage(missingMsg);
+                    return false;
+                }
+            }
+            else if (string.IsNullOrEmpty(targetUser))
+            {
+                string fallbackUser = GetArgString("userName");
+                if (string.IsNullOrEmpty(fallbackUser))
+                    fallbackUser = GetArgString("user");
+                targetUser = (fallbackUser ?? "").TrimStart('@').Trim();
+
+                if (string.IsNullOrEmpty(targetUser))
+                {
+                    string missingMsg = Msg("mrMsgMissingTargetUser", lang)
+                        .Replace("%user%", SanitizeUserName(callerName));
+                    CPH.LogWarn(LogTag + " addPoints aborted: no targetUser or userName available.");
+                    CPH.SetArgument("pointsSuccess", false);
+                    CPH.SetArgument("pointsMessage", missingMsg);
+                    if (sendChat)
+                        SafeSendMessage(missingMsg);
+                    return false;
+                }
+            }
+
+            // 2. Punkte-Delta bestimmen (Standard: +1; negativ zum Abziehen)
+            int delta = 1;
+            string rawPointsArg = GetArgString("pointsToAdd");
+            if (!string.IsNullOrEmpty(rawPointsArg) && !IsUnexpandedPlaceholder(rawPointsArg))
+            {
+                if (!TryParseInt(rawPointsArg, out delta) || delta == 0)
+                {
+                    string errMsg = Msg("mrMsgInvalidPoints", lang).Replace("%user%", SanitizeUserName(callerName));
+                    CPH.LogWarn(LogTag + " addPoints aborted: invalid pointsToAdd '" + SanitizeLogText(rawPointsArg) + "'.");
+                    CPH.SetArgument("pointsSuccess", false);
+                    CPH.SetArgument("pointsMessage", errMsg);
+                    if (sendChat)
+                        SafeSendMessage(errMsg);
+                    return false;
+                }
+            }
+            else
+            {
+                string rawInput1 = GetArgString("input1");
+                if (!string.IsNullOrEmpty(rawInput1) && !IsUnexpandedPlaceholder(rawInput1))
+                {
+                    if (!TryParseInt(rawInput1, out delta) || delta == 0)
+                    {
+                        string errMsg = Msg("mrMsgInvalidPoints", lang).Replace("%user%", SanitizeUserName(callerName));
+                        CPH.LogWarn(LogTag + " addPoints aborted: invalid input1 '" + SanitizeLogText(rawInput1) + "'.");
+                        CPH.SetArgument("pointsSuccess", false);
+                        CPH.SetArgument("pointsMessage", errMsg);
+                        if (sendChat)
+                            SafeSendMessage(errMsg);
+                        return false;
+                    }
+                }
+            }
+
+            string targetUserId = GetArgString("targetUserId");
+            if (string.IsNullOrEmpty(targetUserId) || IsUnexpandedPlaceholder(targetUserId))
+            {
+                string fallbackUid = GetArgString("userId");
+                if (!isChatCommand && !string.IsNullOrEmpty(fallbackUid) && !IsUnexpandedPlaceholder(fallbackUid))
+                    targetUserId = fallbackUid;
+                else
+                    targetUserId = "0";
+            }
+
+            string systemName = GetSystemName();
+            string varName = "watchtimePoints_" + systemName;
+
+            int newPoints;
+            lock (StateLock)
+            {
+                int current = 0;
+                try
+                {
+                    current = CPH.GetTwitchUserVar<int>(targetUser, varName, true);
+                    if (current < 0) current = 0;
+                }
+                catch
+                {
+                    current = 0;
+                }
+
+                long computed = (long)current + delta;
+                newPoints = computed > int.MaxValue ? int.MaxValue : (computed < 0 ? 0 : (int)computed);
+
+                if (newPoints <= 0)
+                    CPH.UnsetTwitchUserVar(targetUser, varName);
+                else
+                    CPH.SetTwitchUserVar(targetUser, varName, newPoints, true);
+
+                List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+                UpsertLeaderboardEntryInMemory(lb, targetUser, newPoints, targetUserId);
+                SaveLeaderboardUnsafe(systemName, lb);
+                RegisterKnownSystemUnsafe(systemName);
+            }
+
+            int absDelta = delta < 0 ? -delta : delta;
+            string msgKey = delta > 0
+                ? "mrMsgPointsAdded"
+                : (newPoints <= 0 ? "mrMsgPointsRemovedReset" : "mrMsgPointsRemoved");
+
+            string resultMsg = Msg(msgKey, lang)
+                .Replace("%user%", SanitizeUserName(callerName))
+                .Replace("%targetUser%", SanitizeUserName(targetUser))
+                .Replace("%amount%", absDelta.ToString(CultureInfo.InvariantCulture))
+                .Replace("%points%", newPoints.ToString(CultureInfo.InvariantCulture))
+                .Replace("%system%", SanitizeUserName(systemName));
+
+            CPH.LogInfo(LogTag + " User '" + SanitizeLogText(targetUser) + "' delta " + (delta > 0 ? "+" : "") + delta + " -> " + newPoints + " pts (system: '" + SanitizeLogText(systemName) + "').");
+
+            CPH.SetArgument("pointsSuccess", true);
+            CPH.SetArgument("currentPoints", newPoints);
+            CPH.SetArgument("pointsDelta", delta);
+            CPH.SetArgument("pointsMessage", resultMsg);
+            CPH.SetArgument("rankSystemName", systemName);
+            CPH.SetArgument("targetUser", targetUser);
+
+            if (sendChat)
+                SafeSendMessage(resultMsg);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError(LogTag + " Error in addPoints: " + SanitizeLogText(ex.Message));
+            CPH.SetArgument("pointsSuccess", false);
+            return false;
+        }
+    }
+
+    private static bool IsUnexpandedPlaceholder(string value)
+    {
+        return !string.IsNullOrEmpty(value)
+            && value.Length >= 2
+            && value.StartsWith("%", StringComparison.Ordinal)
+            && value.EndsWith("%", StringComparison.Ordinal);
     }
 
     // =========================================================================
@@ -1805,9 +2015,35 @@ public class CPHInline
                 seen[defaults[i]] = defaults[i];
         }
 
+        // Backup- und Export-Dateien scannen, um weitere Systeme zu entdecken
+        ScanDirectoryForSystemNames(GetDefaultBackupDirectory(), "*.txt", seen);
+        ScanDirectoryForSystemNames(GetExportsDirectory(), "*.sb", seen);
+
         List<string> result = new List<string>(seen.Values);
         result.Sort(StringComparer.OrdinalIgnoreCase);
         return result;
+    }
+
+    private void ScanDirectoryForSystemNames(string dirPath, string searchPattern, Dictionary<string, string> seen)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath))
+                return;
+            string[] files = Directory.GetFiles(dirPath, searchPattern);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string baseName = Path.GetFileNameWithoutExtension(files[i]);
+                if (string.IsNullOrWhiteSpace(baseName)) continue;
+                if (baseName.StartsWith("settings_", StringComparison.OrdinalIgnoreCase)) continue;
+                if (baseName.EndsWith("_mixitup", StringComparison.OrdinalIgnoreCase))
+                    baseName = baseName.Substring(0, baseName.Length - "_mixitup".Length);
+                baseName = baseName.Trim();
+                if (!string.IsNullOrEmpty(baseName) && IsValidRankSystemName(baseName) && !seen.ContainsKey(baseName))
+                    seen[baseName] = baseName;
+            }
+        }
+        catch { }
     }
 
     private string ResolveCanonicalSystemName(string inputName, MultirankSettings settings)
@@ -1823,6 +2059,686 @@ public class CPHInline
                 return known[i];
         }
         return trimmed;
+    }
+
+    private string GetExportsDirectory()
+    {
+        return Path.Combine(GetDataDirectory(), DefaultExportsFolderName);
+    }
+
+    private static bool IsValidRankSystemName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (trimmed.Length > 48) return false;
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            char c = trimmed[i];
+            bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '_' || c == '-' || c == ' ';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private bool TryProbeRankSystem(string systemName, out int rankCount, out int lbCount)
+    {
+        rankCount = 0;
+        lbCount = 0;
+        if (string.IsNullOrWhiteSpace(systemName)) return false;
+        string trimmed = systemName.Trim();
+        bool found = false;
+
+        try
+        {
+            string rawRanks = CPH.GetGlobalVar<string>(trimmed, true);
+            if (!string.IsNullOrWhiteSpace(rawRanks))
+            {
+                List<RankData> ranks = JsonConvert.DeserializeObject<List<RankData>>(rawRanks);
+                if (ranks != null)
+                {
+                    rankCount = ranks.Count;
+                    found = true;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            string rawLb = CPH.GetGlobalVar<string>("leaderboard_" + trimmed, true);
+            if (!string.IsNullOrWhiteSpace(rawLb))
+            {
+                List<LeaderboardEntry> lb = JsonConvert.DeserializeObject<List<LeaderboardEntry>>(rawLb);
+                if (lb != null)
+                {
+                    lbCount = lb.Count;
+                    found = true;
+                }
+            }
+        }
+        catch { }
+
+        return found;
+    }
+
+    private List<RankData> LoadRankDefinitionsForSystem(string systemName)
+    {
+        var result = new List<RankData>();
+        if (string.IsNullOrWhiteSpace(systemName)) return result;
+        try
+        {
+            string raw = CPH.GetGlobalVar<string>(systemName.Trim(), true);
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                List<RankData> parsed = JsonConvert.DeserializeObject<List<RankData>>(raw);
+                if (parsed != null)
+                {
+                    parsed.Sort(CompareRankAscending);
+                    return parsed;
+                }
+            }
+        }
+        catch { }
+        return result;
+    }
+
+    private void SaveRankDefinitionsForSystem(string systemName, List<RankData> ranks)
+    {
+        string trimmed = (systemName ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed)) return;
+        List<RankData> clean = new List<RankData>();
+        if (ranks != null)
+        {
+            for (int i = 0; i < ranks.Count; i++)
+            {
+                if (ranks[i] == null || string.IsNullOrWhiteSpace(ranks[i].Rank)) continue;
+                int pts = ranks[i].Points < 0 ? 0 : ranks[i].Points;
+                clean.Add(new RankData { Rank = ranks[i].Rank.Trim(), Points = pts });
+            }
+        }
+        clean.Sort(CompareRankAscending);
+        lock (StateLock)
+        {
+            CPH.SetGlobalVar(trimmed, JsonConvert.SerializeObject(clean), true);
+            RegisterKnownSystemUnsafe(trimmed);
+        }
+    }
+
+    private static bool ParseRankDefinitionsText(string text, out List<RankData> ranks, out string error)
+    {
+        ranks = new List<RankData>();
+        error = null;
+        string[] lines = (text ?? "").Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith("#", StringComparison.Ordinal))
+                continue;
+
+            int sepIdx = line.IndexOf(';');
+            if (sepIdx < 0) sepIdx = line.IndexOf('|');
+            if (sepIdx < 0) sepIdx = line.IndexOf(':');
+            if (sepIdx <= 0 || sepIdx >= line.Length - 1)
+            {
+                error = "Zeile " + (i + 1) + " ungültig (erwartet: Rangname;Punkte): " + line;
+                return false;
+            }
+
+            string rName = line.Substring(0, sepIdx).Trim();
+            string rPtsRaw = line.Substring(sepIdx + 1).Trim();
+            if (string.IsNullOrEmpty(rName) || !int.TryParse(rPtsRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pts) || pts < 0)
+            {
+                error = "Zeile " + (i + 1) + " hat ungültige Punkte (>= 0 erwartet): " + line;
+                return false;
+            }
+
+            ranks.Add(new RankData { Rank = rName, Points = pts });
+            if (ranks.Count >= MaxRankDefinitions)
+                break;
+        }
+
+        if (ranks.Count == 0)
+        {
+            error = "Mindestens ein Rang muss definiert sein (z. B. Einsteiger;0).";
+            return false;
+        }
+
+        ranks.Sort(CompareRankAscending);
+        return true;
+    }
+
+    private static string FormatRankDefinitionsText(List<RankData> ranks)
+    {
+        if (ranks == null || ranks.Count == 0)
+            return "Einsteiger;0";
+        var sb = new StringBuilder();
+        for (int i = 0; i < ranks.Count; i++)
+        {
+            if (ranks[i] == null || string.IsNullOrWhiteSpace(ranks[i].Rank)) continue;
+            if (sb.Length > 0) sb.AppendLine();
+            sb.Append(ranks[i].Rank.Trim()).Append(";").Append(ranks[i].Points.ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.Length > 0 ? sb.ToString() : "Einsteiger;0";
+    }
+
+    public class RankSystemExportConfig
+    {
+        public string SystemName { get; set; }
+        public List<RankData> Ranks { get; set; } = new List<RankData>();
+        public string CmdUserRank { get; set; }
+        public string CmdLeaderboard { get; set; }
+        public string CmdAddPoints { get; set; }
+        public string CmdSetPoints { get; set; }
+        public bool CommandsEnabled { get; set; } = true;
+        public bool IncludeTimer { get; set; } = false;
+        public int TimerPointsPerTick { get; set; } = 1;
+        public int TopPlaces { get; set; } = 10;
+    }
+
+    private static string DeterministicGuid(string seed)
+    {
+        using (SHA256 sha = SHA256.Create())
+        {
+            byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes("sbot_multirank:" + (seed ?? "")));
+            byte[] g = new byte[16];
+            Array.Copy(hash, 0, g, 0, 16);
+            g[6] = (byte)((g[6] & 0x0F) | 0x50); // Version 5 style
+            g[8] = (byte)((g[8] & 0x3F) | 0x80); // RFC 4122 variant
+            return new Guid(g).ToString();
+        }
+    }
+
+    private static JObject MakeSbAction(string actId, string name, string group, JArray subActions, JArray triggers, JArray collapsedGroups)
+    {
+        return new JObject
+        {
+            ["id"] = actId,
+            ["queue"] = DefaultQueueId,
+            ["enabled"] = true,
+            ["excludeFromHistory"] = false,
+            ["excludeFromPending"] = false,
+            ["name"] = name,
+            ["group"] = group,
+            ["alwaysRun"] = false,
+            ["randomAction"] = false,
+            ["concurrent"] = false,
+            ["triggers"] = triggers ?? new JArray(),
+            ["subActions"] = subActions ?? new JArray(),
+            ["collapsedGroups"] = collapsedGroups ?? new JArray()
+        };
+    }
+
+    private static JObject MakeSbCommand(string cmdId, string name, string command, string group, bool enabled, string[] permittedGroups)
+    {
+        JArray perms = new JArray();
+        if (permittedGroups != null)
+        {
+            for (int i = 0; i < permittedGroups.Length; i++)
+                perms.Add(permittedGroups[i]);
+        }
+        return new JObject
+        {
+            ["id"] = cmdId,
+            ["name"] = name,
+            ["enabled"] = enabled,
+            ["include"] = false,
+            ["mode"] = 0,
+            ["command"] = command,
+            ["regexExplicitCapture"] = false,
+            ["location"] = 0,
+            ["ignoreBotAccount"] = true,
+            ["ignoreInternal"] = true,
+            ["sources"] = 3,
+            ["persistCounter"] = false,
+            ["persistUserCounter"] = false,
+            ["caseSensitive"] = false,
+            ["globalCooldown"] = 0,
+            ["userCooldown"] = 0,
+            ["group"] = group,
+            ["grantType"] = 0,
+            ["permittedUsers"] = new JArray(),
+            ["permittedGroups"] = perms,
+            ["_uiIwwMNAAL8h4D3YWTFGiJcGDYdb"] = command
+        };
+    }
+
+    private static JObject MakeSbSetArg(string seed, string varName, object value, int index, string parentId)
+    {
+        return new JObject
+        {
+            ["variableName"] = varName,
+            ["value"] = value != null ? JToken.FromObject(value) : JValue.CreateString(""),
+            ["autoType"] = true,
+            ["id"] = DeterministicGuid(seed),
+            ["weight"] = 0.0,
+            ["type"] = 123,
+            ["parentId"] = parentId != null ? (JToken)JValue.CreateString(parentId) : JValue.CreateNull(),
+            ["enabled"] = true,
+            ["index"] = index
+        };
+    }
+
+    private static JObject MakeSbComment(string seed, string text, int index, string color)
+    {
+        return new JObject
+        {
+            ["value"] = text,
+            ["color"] = color,
+            ["id"] = DeterministicGuid(seed),
+            ["weight"] = 0.0,
+            ["type"] = 1009,
+            ["parentId"] = JValue.CreateNull(),
+            ["enabled"] = true,
+            ["index"] = index
+        };
+    }
+
+    private static JObject MakeSbGroup(string seed, string name, int index, JArray children, string color)
+    {
+        string gid = DeterministicGuid(seed);
+        for (int i = 0; i < children.Count; i++)
+        {
+            JObject ch = children[i] as JObject;
+            if (ch != null)
+            {
+                ch["parentId"] = gid;
+                ch["index"] = i;
+            }
+        }
+        return new JObject
+        {
+            ["name"] = name,
+            ["color"] = color,
+            ["random"] = false,
+            ["subActions"] = children,
+            ["id"] = gid,
+            ["weight"] = 0.0,
+            ["type"] = 99900,
+            ["parentId"] = JValue.CreateNull(),
+            ["enabled"] = true,
+            ["index"] = index
+        };
+    }
+
+    private static JObject MakeSbExecMethod(string seed, string methodName, int index, string parentId)
+    {
+        return new JObject
+        {
+            ["executeCodeId"] = CoreCSharpSubActionId,
+            ["method"] = methodName,
+            ["runOnUiThread"] = false,
+            ["saveResultToVariable"] = false,
+            ["saveToVariable"] = JValue.CreateNull(),
+            ["id"] = DeterministicGuid(seed),
+            ["weight"] = 0.0,
+            ["type"] = 99998,
+            ["parentId"] = parentId != null ? (JToken)JValue.CreateString(parentId) : JValue.CreateNull(),
+            ["enabled"] = true,
+            ["index"] = index
+        };
+    }
+
+    private static JObject MakeSbTriggerCmd(string seed, string cmdId)
+    {
+        return new JObject
+        {
+            ["commandId"] = cmdId,
+            ["id"] = DeterministicGuid(seed),
+            ["type"] = 401,
+            ["enabled"] = true,
+            ["exclusions"] = new JArray()
+        };
+    }
+
+    private static JObject MakeSbTriggerSimple(string seed, int trigType)
+    {
+        return new JObject
+        {
+            ["id"] = DeterministicGuid(seed),
+            ["type"] = trigType,
+            ["enabled"] = true,
+            ["exclusions"] = new JArray()
+        };
+    }
+
+    public string BuildRankSystemSbExport(RankSystemExportConfig cfg)
+    {
+        if (cfg == null || !IsValidRankSystemName(cfg.SystemName))
+            throw new ArgumentException("Ungültiger Rangsystem-Name.");
+
+        string sys = cfg.SystemName.Trim();
+        string sysKey = sys.ToLowerInvariant();
+        string group = "[sbot_multirank] Multirank - " + sys;
+        string cmdGroup = "[sbot_multirank] Multirank - " + sys;
+        int topPlaces = cfg.TopPlaces < 1 ? 10 : (cfg.TopPlaces > MaxTopPlaces ? MaxTopPlaces : cfg.TopPlaces);
+        int timerPts = cfg.TimerPointsPerTick < 1 ? 1 : cfg.TimerPointsPerTick;
+
+        List<RankData> ranks = cfg.Ranks != null && cfg.Ranks.Count > 0
+            ? new List<RankData>(cfg.Ranks)
+            : new List<RankData> { new RankData { Rank = "Einsteiger", Points = 0 } };
+        ranks.Sort(CompareRankAscending);
+
+        JArray actions = new JArray();
+        JArray commands = new JArray();
+
+        // 1. Initialize Rank System (Trigger 706 = Streamer.bot Started)
+        JArray initSubs = new JArray();
+        JArray initCollapsed = new JArray();
+        initSubs.Add(MakeSbGroup("rank:" + sysKey + ":init:grp:sys", "Set Rank System Name", 0, new JArray
+        {
+            MakeSbSetArg("rank:" + sysKey + ":init:sys", "rankSystemName", sys, 0, null)
+        }, "#B31DA2FF"));
+
+        for (int i = 0; i < ranks.Count; i++)
+        {
+            int num = i + 1;
+            JObject rGrp = MakeSbGroup("rank:" + sysKey + ":init:grp:r" + num, "Rank " + num, num, new JArray
+            {
+                MakeSbSetArg("rank:" + sysKey + ":init:r" + num + ":n", "rank_" + num + "_name", ranks[i].Rank, 0, null),
+                MakeSbSetArg("rank:" + sysKey + ":init:r" + num + ":p", "rank_" + num + "_points", ranks[i].Points, 1, null)
+            }, "#B31DA2FF");
+            initSubs.Add(rGrp);
+            if (ranks.Count > 3)
+                initCollapsed.Add(rGrp["id"]);
+        }
+        initSubs.Add(MakeSbExecMethod("rank:" + sysKey + ":init:exec", "InizialRankSystem", initSubs.Count, null));
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:init"),
+            "[Multirank] - " + sys + " - Initialize Rank System",
+            group,
+            initSubs,
+            new JArray { MakeSbTriggerSimple("rank:" + sysKey + ":init:trig", 706) },
+            initCollapsed));
+
+        // 2. Command User Rank
+        JArray rankTrigs = new JArray();
+        string cmdRank = (cfg.CmdUserRank ?? "").Trim();
+        if (!string.IsNullOrEmpty(cmdRank))
+        {
+            string cmdId = DeterministicGuid("rank:" + sysKey + ":cmd:rank");
+            commands.Add(MakeSbCommand(cmdId, "[Multirank] Rank (" + sys + ")", cmdRank, cmdGroup, cfg.CommandsEnabled, null));
+            rankTrigs.Add(MakeSbTriggerCmd("rank:" + sysKey + ":rank:trig", cmdId));
+        }
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:rank"),
+            "[Multirank] - " + sys + " - Command User Rank",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":rank:grp", "Set Rank System Name", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":rank:sys", "rankSystemName", sys, 0, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":rank:exec", "Execute", 1, null)
+            },
+            rankTrigs,
+            new JArray()));
+
+        // 3. Command Leaderboard
+        JArray lbTrigs = new JArray();
+        string cmdLb = (cfg.CmdLeaderboard ?? "").Trim();
+        if (!string.IsNullOrEmpty(cmdLb))
+        {
+            string cmdId = DeterministicGuid("rank:" + sysKey + ":cmd:lb");
+            commands.Add(MakeSbCommand(cmdId, "[Multirank] Leaderboard (" + sys + ")", cmdLb, cmdGroup, cfg.CommandsEnabled, null));
+            lbTrigs.Add(MakeSbTriggerCmd("rank:" + sysKey + ":lb:trig", cmdId));
+        }
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:lb"),
+            "[Multirank] - " + sys + " - Command Leaderboard",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":lb:grp", "Leaderboard Settings", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":lb:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":lb:top", "topPlaces", topPlaces, 1, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":lb:exec", "getLeaderboard", 1, null)
+            },
+            lbTrigs,
+            new JArray()));
+
+        // 4. Command Add Points (addPoints — Chat: Mod/Broadcaster "<User> [Punkte]", Redeem/Run Action: Ausloeser +1 oder pointsToAdd)
+        JArray addTrigs = new JArray();
+        string cmdAdd = (cfg.CmdAddPoints ?? "").Trim();
+        if (!string.IsNullOrEmpty(cmdAdd))
+        {
+            string cmdId = DeterministicGuid("rank:" + sysKey + ":cmd:add");
+            commands.Add(MakeSbCommand(cmdId, "[Multirank] Add Points (" + sys + ")", cmdAdd, cmdGroup, cfg.CommandsEnabled, new string[] { "Moderators" }));
+            addTrigs.Add(MakeSbTriggerCmd("rank:" + sysKey + ":add:trig", cmdId));
+        }
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:add"),
+            "[Multirank] - " + sys + " - Command Add Points",
+            group,
+            new JArray
+            {
+                MakeSbComment("rank:" + sysKey + ":add:note", "Chat (Mod/Broadcaster): " + (string.IsNullOrEmpty(cmdAdd) ? "!add" : cmdAdd) + " @User [Punkte] (Default +1, negativ zum Abziehen). Per Redeem / Run Action optional: targetUser, pointsToAdd, silent=True.", 0, "#80FF00"),
+                MakeSbGroup("rank:" + sysKey + ":add:grp", "Add Points Settings", 1, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":add:sys", "rankSystemName", sys, 0, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":add:exec", "addPoints", 2, null)
+            },
+            addTrigs,
+            new JArray()));
+
+        // 5. Command Set Points
+        JArray setTrigs = new JArray();
+        string cmdSet = (cfg.CmdSetPoints ?? "").Trim();
+        if (!string.IsNullOrEmpty(cmdSet))
+        {
+            string cmdId = DeterministicGuid("rank:" + sysKey + ":cmd:set");
+            commands.Add(MakeSbCommand(cmdId, "[Multirank] Set Points (" + sys + ")", cmdSet, cmdGroup, cfg.CommandsEnabled, new string[] { "Moderators" }));
+            setTrigs.Add(MakeSbTriggerCmd("rank:" + sysKey + ":set:trig", cmdId));
+        }
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:set"),
+            "[Multirank] - " + sys + " - Command Set Points",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":set:grp", "Set Points Arguments", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":set:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":set:user", "targetUser", "%input0%", 1, null),
+                    MakeSbSetArg("rank:" + sysKey + ":set:pts", "pointsToSet", "%input1%", 2, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":set:exec", "setWatchPoints", 1, null)
+            },
+            setTrigs,
+            new JArray()));
+
+        // 6. Optional: Timer Add Points (Present Viewers)
+        if (cfg.IncludeTimer)
+        {
+            string ifId = DeterministicGuid("rank:" + sysKey + ":timer:if");
+            string trueId = DeterministicGuid("rank:" + sysKey + ":timer:true");
+            string falseId = DeterministicGuid("rank:" + sysKey + ":timer:false");
+            JObject trueBranch = new JObject
+            {
+                ["subActions"] = new JArray { MakeSbExecMethod("rank:" + sysKey + ":timer:exec", "addWatchPoints", 0, trueId) },
+                ["id"] = trueId,
+                ["weight"] = 0.0,
+                ["type"] = 99901,
+                ["parentId"] = ifId,
+                ["enabled"] = true,
+                ["index"] = 0
+            };
+            JObject falseBranch = new JObject
+            {
+                ["subActions"] = new JArray(),
+                ["id"] = falseId,
+                ["weight"] = 0.0,
+                ["type"] = 99902,
+                ["parentId"] = ifId,
+                ["enabled"] = true,
+                ["index"] = 1
+            };
+            JObject ifSa = new JObject
+            {
+                ["input"] = "%isLive%",
+                ["operation"] = 0,
+                ["value"] = "True",
+                ["autoType"] = true,
+                ["subActions"] = new JArray { trueBranch, falseBranch },
+                ["id"] = ifId,
+                ["weight"] = 0.0,
+                ["type"] = 120,
+                ["parentId"] = JValue.CreateNull(),
+                ["enabled"] = true,
+                ["index"] = 0
+            };
+            JObject getLive = new JObject
+            {
+                ["source"] = 0,
+                ["variableName"] = "isTwitchLive",
+                ["persisted"] = false,
+                ["destinationVariable"] = "isLive",
+                ["defaultValue"] = false,
+                ["id"] = DeterministicGuid("rank:" + sysKey + ":timer:getlive"),
+                ["weight"] = 0.0,
+                ["type"] = 121,
+                ["parentId"] = JValue.CreateNull(),
+                ["enabled"] = true,
+                ["index"] = 0
+            };
+            actions.Add(MakeSbAction(
+                DeterministicGuid("rank:" + sysKey + ":act:timer"),
+                "[Multirank] - " + sys + " - Timer Add Points",
+                group,
+                new JArray
+                {
+                    MakeSbGroup("rank:" + sysKey + ":timer:grp:live", "Check if Twitch is Live", 0, new JArray { getLive }, "#B31DA2FF"),
+                    MakeSbGroup("rank:" + sysKey + ":timer:grp:sys", "Set Rank System Name", 1, new JArray
+                    {
+                        MakeSbSetArg("rank:" + sysKey + ":timer:sys", "rankSystemName", sys, 0, null)
+                    }, "#B31DA2FF"),
+                    MakeSbGroup("rank:" + sysKey + ":timer:grp:pts", "Points per Tick", 2, new JArray
+                    {
+                        MakeSbSetArg("rank:" + sysKey + ":timer:pts", "pointsToAdd", timerPts, 0, null)
+                    }, "#B31DA2FF"),
+                    MakeSbGroup("rank:" + sysKey + ":timer:grp:exec", "Execute Logic", 3, new JArray { ifSa }, "#B31DA2FF")
+                },
+                new JArray { MakeSbTriggerSimple("rank:" + sysKey + ":timer:trig", 124) },
+                new JArray()));
+        }
+
+        // 7. Admin Actions (Export, Import, Rebuild, Reset)
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:export"),
+            "[Multirank] - " + sys + " - Admin Export Points",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":exp:grp", "Export Settings", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":exp:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":exp:path", "exportPath", @"plugins\sbot_multirank\data\backups", 1, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":exp:exec", "exportPoints", 1, null)
+            },
+            new JArray(),
+            new JArray()));
+
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:import"),
+            "[Multirank] - " + sys + " - Admin Import Points",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":imp:grp", "Import Settings", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":imp:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":imp:path", "filePath", @"plugins\sbot_multirank\data\backups\" + sys + ".txt", 1, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":imp:exec", "importPoints", 1, null)
+            },
+            new JArray(),
+            new JArray()));
+
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:rebuild"),
+            "[Multirank] - " + sys + " - Admin Rebuild Leaderboard",
+            group,
+            new JArray
+            {
+                MakeSbGroup("rank:" + sysKey + ":reb:grp", "Rebuild Settings (leave filePath empty to rebuild from Streamer.bot DB)", 0, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":reb:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":reb:path", "filePath", "", 1, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":reb:exec", "initLeaderboardFromFile", 1, null)
+            },
+            new JArray(),
+            new JArray()));
+
+        actions.Add(MakeSbAction(
+            DeterministicGuid("rank:" + sysKey + ":act:reset"),
+            "[Multirank] - " + sys + " - Admin Reset System",
+            group,
+            new JArray
+            {
+                MakeSbComment("rank:" + sysKey + ":rst:warn", "Safety: Set confirmReset to True before running manually to wipe all " + sys + " points!", 0, "#FF8000"),
+                MakeSbGroup("rank:" + sysKey + ":rst:grp", "Reset Settings", 1, new JArray
+                {
+                    MakeSbSetArg("rank:" + sysKey + ":rst:sys", "rankSystemName", sys, 0, null),
+                    MakeSbSetArg("rank:" + sysKey + ":rst:confirm", "confirmReset", false, 1, null)
+                }, "#B31DA2FF"),
+                MakeSbExecMethod("rank:" + sysKey + ":rst:exec", "resetSystem", 2, null)
+            },
+            new JArray(),
+            new JArray()));
+
+        JObject root = new JObject
+        {
+            ["meta"] = new JObject
+            {
+                ["name"] = "Multirank - " + sys,
+                ["author"] = "sbot_multirank GUI",
+                ["version"] = ScriptVersion,
+                ["description"] = "Rank system package for '" + sys + "' (requires sbot_multirank Core Engine)."
+            },
+            ["data"] = new JObject
+            {
+                ["actions"] = actions,
+                ["commands"] = commands,
+                ["timers"] = new JArray(),
+                ["queues"] = new JArray()
+            },
+            ["version"] = 24,
+            ["exportedFrom"] = "1.0.7",
+            ["minimumVersion"] = "1.0.0-alpha.1"
+        };
+
+        byte[] jsonBytes = new UTF8Encoding(false).GetBytes(root.ToString(Formatting.None));
+        byte[] gzBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new GZipStream(ms, CompressionLevel.Optimal, true))
+            {
+                gz.Write(jsonBytes, 0, jsonBytes.Length);
+            }
+            gzBytes = ms.ToArray();
+        }
+        // Deterministischer GZip-Header (MTIME = 0 -> U0JBRR+LCAAAAAAA)
+        if (gzBytes.Length >= 8)
+        {
+            gzBytes[4] = 0;
+            gzBytes[5] = 0;
+            gzBytes[6] = 0;
+            gzBytes[7] = 0;
+        }
+
+        byte[] payload = new byte[4 + gzBytes.Length];
+        payload[0] = (byte)'S';
+        payload[1] = (byte)'B';
+        payload[2] = (byte)'A';
+        payload[3] = (byte)'E';
+        Array.Copy(gzBytes, 0, payload, 4, gzBytes.Length);
+        return Convert.ToBase64String(payload);
     }
 
     // =========================================================================
@@ -3499,6 +4415,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ Das Rangsystem \"%system%\" wurde noch nicht initialisiert.";
             case "mrMsgPointsSet": return "✅ Punkte für %targetUser% im System \"%system%\" wurden auf %points% gesetzt.";
             case "mrMsgPointsReset": return "✅ Punkte für %targetUser% im System \"%system%\" wurden zurückgesetzt.";
+            case "mrMsgPointsAdded": return "✅ +%amount% Punkte für %targetUser% im System \"%system%\" hinzugefügt! Aktuell: %points%.";
+            case "mrMsgPointsRemoved": return "✅ %amount% Punkte bei %targetUser% im System \"%system%\" abgezogen! Aktuell: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ %amount% Punkte bei %targetUser% im System \"%system%\" abgezogen! Aktuell: 0 (zurückgesetzt).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, bitte gib einen Ziel-User an!";
             case "mrMsgInvalidPoints": return "❌ %user%, bitte gib eine gültige Punktezahl an!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Für \"%system%\" sind noch keine Leaderboard-Daten vorhanden.";
@@ -3537,6 +4457,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ Rank system \"%system%\" has not been initialized yet.";
             case "mrMsgPointsSet": return "✅ Points for %targetUser% in \"%system%\" have been set to %points%.";
             case "mrMsgPointsReset": return "✅ Points for %targetUser% in \"%system%\" have been reset.";
+            case "mrMsgPointsAdded": return "✅ Added +%amount% points for %targetUser% in \"%system%\"! Current: %points%.";
+            case "mrMsgPointsRemoved": return "✅ Removed %amount% points from %targetUser% in \"%system%\"! Current: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ Removed %amount% points from %targetUser% in \"%system%\"! Current: 0 (reset).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, please specify a target user!";
             case "mrMsgInvalidPoints": return "❌ %user%, please provide a valid number of points!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ No leaderboard data available for \"%system%\" yet.";
@@ -3575,6 +4499,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ El sistema de rangos \"%system%\" aún no ha sido inicializado.";
             case "mrMsgPointsSet": return "✅ Los puntos de %targetUser% en \"%system%\" se establecieron en %points%.";
             case "mrMsgPointsReset": return "✅ Los puntos de %targetUser% en \"%system%\" han sido restablecidos.";
+            case "mrMsgPointsAdded": return "✅ ¡Se añadieron +%amount% puntos a %targetUser% en \"%system%\"! Total: %points%.";
+            case "mrMsgPointsRemoved": return "✅ ¡Se restaron %amount% puntos a %targetUser% en \"%system%\"! Total: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ ¡Se restaron %amount% puntos a %targetUser% en \"%system%\"! Total: 0 (restablecido).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, ¡por favor indica un usuario objetivo!";
             case "mrMsgInvalidPoints": return "❌ %user%, ¡por favor indica una cantidad válida de puntos!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Aún no hay datos de clasificación para \"%system%\".";
@@ -3613,6 +4541,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ Le système de rangs \"%system%\" n'est pas encore initialisé.";
             case "mrMsgPointsSet": return "✅ Les points de %targetUser% dans \"%system%\" ont été définis à %points%.";
             case "mrMsgPointsReset": return "✅ Les points de %targetUser% dans \"%system%\" ont été réinitialisés.";
+            case "mrMsgPointsAdded": return "✅ +%amount% point(s) ajouté(s) pour %targetUser% dans \"%system%\" ! Total : %points%.";
+            case "mrMsgPointsRemoved": return "✅ %amount% point(s) retiré(s) à %targetUser% dans \"%system%\" ! Total : %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ %amount% point(s) retiré(s) à %targetUser% dans \"%system%\" ! Total : 0 (réinitialisé).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, veuillez indiquer un utilisateur cible !";
             case "mrMsgInvalidPoints": return "❌ %user%, veuillez indiquer un nombre de points valide !";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%) : %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Aucune donnée de classement disponible pour \"%system%\" pour le moment.";
@@ -3651,6 +4583,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ O sistema de ranques \"%system%\" ainda não foi inicializado.";
             case "mrMsgPointsSet": return "✅ Os pontos de %targetUser% em \"%system%\" foram definidos para %points%.";
             case "mrMsgPointsReset": return "✅ Os pontos de %targetUser% em \"%system%\" foram zerados.";
+            case "mrMsgPointsAdded": return "✅ +%amount% ponto(s) adicionado(s) para %targetUser% em \"%system%\"! Total: %points%.";
+            case "mrMsgPointsRemoved": return "✅ %amount% ponto(s) removido(s) de %targetUser% em \"%system%\"! Total: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ %amount% ponto(s) removido(s) de %targetUser% em \"%system%\"! Total: 0 (zerado).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, informe um usuário alvo!";
             case "mrMsgInvalidPoints": return "❌ %user%, informe uma quantidade válida de pontos!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Ainda não há dados de ranking para \"%system%\".";
@@ -3689,6 +4625,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ \"%system%\" rütbe sistemi henüz başlatılmadı.";
             case "mrMsgPointsSet": return "✅ %targetUser% kullanıcısının \"%system%\" puanı %points% olarak ayarlandı.";
             case "mrMsgPointsReset": return "✅ %targetUser% kullanıcısının \"%system%\" puanı sıfırlandı.";
+            case "mrMsgPointsAdded": return "✅ %targetUser% için \"%system%\" sisteminde +%amount% puan eklendi! Güncel: %points%.";
+            case "mrMsgPointsRemoved": return "✅ %targetUser% kullanıcısından \"%system%\" sisteminde %amount% puan düşüldü! Güncel: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ %targetUser% kullanıcısından \"%system%\" sisteminde %amount% puan düşüldü! Güncel: 0 (sıfırlandı).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, lütfen bir hedef kullanıcı belirtin!";
             case "mrMsgInvalidPoints": return "❌ %user%, lütfen geçerli bir puan sayısı girin!";
             case "mrMsgLeaderboardHeader": return "🏆 İlk %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ \"%system%\" için henüz liderlik tablosu verisi yok.";
@@ -3727,6 +4667,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ Rangsysteem \"%system%\" is nog niet geïnitialiseerd.";
             case "mrMsgPointsSet": return "✅ Punten voor %targetUser% in \"%system%\" zijn ingesteld op %points%.";
             case "mrMsgPointsReset": return "✅ Punten voor %targetUser% in \"%system%\" zijn gereset.";
+            case "mrMsgPointsAdded": return "✅ +%amount% punt(en) toegevoegd voor %targetUser% in \"%system%\"! Huidig: %points%.";
+            case "mrMsgPointsRemoved": return "✅ %amount% punt(en) afgetrokken bij %targetUser% in \"%system%\"! Huidig: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ %amount% punt(en) afgetrokken bij %targetUser% in \"%system%\"! Huidig: 0 (gereset).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, geef een doelgebruiker op!";
             case "mrMsgInvalidPoints": return "❌ %user%, geef een geldig aantal punten op!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Nog geen ranglijstgegevens beschikbaar voor \"%system%\".";
@@ -3765,6 +4709,10 @@ public class CPHInline
             case "mrMsgSystemNotFound": return "⚠️ System rang \"%system%\" nie został jeszcze zainicjalizowany.";
             case "mrMsgPointsSet": return "✅ Punkty użytkownika %targetUser% w systemie \"%system%\" ustawiono na %points%.";
             case "mrMsgPointsReset": return "✅ Punkty użytkownika %targetUser% w systemie \"%system%\" zostały zresetowane.";
+            case "mrMsgPointsAdded": return "✅ Dodano +%amount% pkt dla %targetUser% w systemie \"%system%\"! Aktualnie: %points%.";
+            case "mrMsgPointsRemoved": return "✅ Odjęto %amount% pkt użytkownikowi %targetUser% w systemie \"%system%\"! Aktualnie: %points%.";
+            case "mrMsgPointsRemovedReset": return "✅ Odjęto %amount% pkt użytkownikowi %targetUser% w systemie \"%system%\"! Aktualnie: 0 (zresetowano).";
+            case "mrMsgMissingTargetUser": return "❌ %user%, podaj docelowego użytkownika!";
             case "mrMsgInvalidPoints": return "❌ %user%, podaj prawidłową liczbę punktów!";
             case "mrMsgLeaderboardHeader": return "🏆 Top %top% (%system%): %entries%";
             case "mrMsgLeaderboardEmpty": return "ℹ️ Brak jeszcze danych rankingu dla \"%system%\".";
@@ -4148,6 +5096,304 @@ public class CPHInline
 
             refreshMultiPresetList(0);
             loadSelectedMultiPreset();
+
+            // Tab 2 Sub-Navigation (Rangsysteme / Multi-Abfragen) & Rangsystem-Manager
+            var tab2SubBtns = new Button[]
+            {
+                (Button)win.FindName("Tab2SubBtn0"),
+                (Button)win.FindName("Tab2SubBtn1")
+            };
+            var tab2SubPanels = new UIElement[]
+            {
+                (UIElement)win.FindName("Tab2SubPanel0"),
+                (UIElement)win.FindName("Tab2SubPanel1")
+            };
+
+            Action<int> selectTab2Sub = delegate(int subIdx)
+            {
+                for (int i = 0; i < tab2SubPanels.Length; i++)
+                {
+                    if (tab2SubPanels[i] != null)
+                        tab2SubPanels[i].Visibility = (i == subIdx) ? Visibility.Visible : Visibility.Collapsed;
+                    if (tab2SubBtns[i] != null)
+                    {
+                        tab2SubBtns[i].Background = (i == subIdx)
+                            ? new SolidColorBrush(Color.FromRgb(145, 70, 255))
+                            : new SolidColorBrush(Color.FromRgb(39, 39, 51));
+                        tab2SubBtns[i].BorderBrush = (i == subIdx)
+                            ? new SolidColorBrush(Color.FromRgb(169, 112, 255))
+                            : new SolidColorBrush(Color.FromRgb(60, 60, 78));
+                        tab2SubBtns[i].Foreground = (i == subIdx)
+                            ? Brushes.White
+                            : new SolidColorBrush(Color.FromRgb(232, 232, 244));
+                    }
+                }
+            };
+            for (int i = 0; i < tab2SubBtns.Length; i++)
+            {
+                int capturedSub = i;
+                if (tab2SubBtns[i] != null)
+                    tab2SubBtns[i].Click += delegate { selectTab2Sub(capturedSub); };
+            }
+            selectTab2Sub(0);
+
+            var btnRankSysNew = (Button)win.FindName("BtnRankSysNew");
+            var btnRankSysScan = (Button)win.FindName("BtnRankSysScan");
+            var txtRankDiscover = (TextBox)win.FindName("TxtRankDiscover");
+            var btnRankDiscover = (Button)win.FindName("BtnRankDiscover");
+            var lstRankSystems = (ListBox)win.FindName("LstRankSystems");
+            var txtRankSysStats = (TextBlock)win.FindName("TxtRankSysStats");
+            var txtRankSysName = (TextBox)win.FindName("TxtRankSysName");
+            var txtRankTimerPts = (TextBox)win.FindName("TxtRankTimerPts");
+            var txtRankCmdRank = (TextBox)win.FindName("TxtRankCmdRank");
+            var txtRankCmdLb = (TextBox)win.FindName("TxtRankCmdLb");
+            var txtRankCmdAdd = (TextBox)win.FindName("TxtRankCmdAdd");
+            var txtRankCmdSet = (TextBox)win.FindName("TxtRankCmdSet");
+            var chkRankCmdsEnabled = (CheckBox)win.FindName("ChkRankCmdsEnabled");
+            var chkRankIncludeTimer = (CheckBox)win.FindName("ChkRankIncludeTimer");
+            var txtRankDefs = (TextBox)win.FindName("TxtRankDefs");
+            var txtRankActionStatus = (TextBlock)win.FindName("TxtRankActionStatus");
+            var btnRankSaveLive = (Button)win.FindName("BtnRankSaveLive");
+            var btnRankExportSb = (Button)win.FindName("BtnRankExportSb");
+            var btnRankOpenExports = (Button)win.FindName("BtnRankOpenExports");
+
+            List<string> discoveredRankSystems = new List<string>();
+            bool suppressRankSysEvents = false;
+            bool autoFillRankCmds = false;
+
+            Func<string, string> makeCmdSlug = delegate(string rawName)
+            {
+                var sbSlug = new StringBuilder();
+                string s = (rawName ?? "").Trim();
+                for (int i = 0; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+                        sbSlug.Append(char.ToLowerInvariant(c));
+                }
+                return sbSlug.Length > 0 ? sbSlug.ToString() : "rank";
+            };
+
+            Action<string> fillDefaultRankCommands = delegate(string sysName)
+            {
+                string slug = makeCmdSlug(sysName);
+                string capSlug = slug.Length > 0 ? char.ToUpperInvariant(slug[0]) + slug.Substring(1) : "Rank";
+                suppressRankSysEvents = true;
+                txtRankCmdRank.Text = "!" + slug;
+                txtRankCmdLb.Text = "!top10" + slug;
+                txtRankCmdAdd.Text = "!add" + capSlug;
+                txtRankCmdSet.Text = "!set" + capSlug;
+                suppressRankSysEvents = false;
+            };
+
+            Action<string> loadRankSystemIntoEditor = delegate(string sysName)
+            {
+                suppressRankSysEvents = true;
+                autoFillRankCmds = false;
+                txtRankSysName.Text = sysName ?? "";
+                int rCount, lbCount;
+                bool existsLive = TryProbeRankSystem(sysName, out rCount, out lbCount);
+                List<RankData> ranks = LoadRankDefinitionsForSystem(sysName);
+                txtRankDefs.Text = FormatRankDefinitionsText(ranks);
+                txtRankTimerPts.Text = "1";
+                chkRankCmdsEnabled.IsChecked = true;
+                chkRankIncludeTimer.IsChecked = false;
+                txtRankSysStats.Text = existsLive
+                    ? (rCount + " Ränge • " + lbCount + " Leaderboard-Einträge (live)")
+                    : "Noch nicht in Streamer.bot initialisiert";
+                suppressRankSysEvents = false;
+                fillDefaultRankCommands(sysName);
+            };
+
+            Action<string> refreshRankSystemsList = delegate(string selectName)
+            {
+                suppressRankSysEvents = true;
+                discoveredRankSystems = GetKnownSystems(working);
+                lstRankSystems.Items.Clear();
+                int selectIdx = -1;
+                for (int i = 0; i < discoveredRankSystems.Count; i++)
+                {
+                    string sys = discoveredRankSystems[i];
+                    int rCount, lbCount;
+                    bool existsLive = TryProbeRankSystem(sys, out rCount, out lbCount);
+                    string badge = existsLive
+                        ? (" [" + rCount + " Ränge, " + lbCount + " LB]")
+                        : " [neu]";
+                    lstRankSystems.Items.Add(sys + badge);
+                    if (!string.IsNullOrEmpty(selectName) && string.Equals(sys, selectName, StringComparison.OrdinalIgnoreCase))
+                        selectIdx = i;
+                }
+                if (selectIdx < 0 && discoveredRankSystems.Count > 0)
+                    selectIdx = 0;
+                if (selectIdx >= 0)
+                    lstRankSystems.SelectedIndex = selectIdx;
+                suppressRankSysEvents = false;
+
+                if (selectIdx >= 0 && selectIdx < discoveredRankSystems.Count)
+                    loadRankSystemIntoEditor(discoveredRankSystems[selectIdx]);
+            };
+
+            lstRankSystems.SelectionChanged += delegate
+            {
+                if (suppressRankSysEvents) return;
+                int idx = lstRankSystems.SelectedIndex;
+                if (idx >= 0 && idx < discoveredRankSystems.Count)
+                    loadRankSystemIntoEditor(discoveredRankSystems[idx]);
+            };
+
+            txtRankSysName.TextChanged += delegate
+            {
+                if (suppressRankSysEvents || !autoFillRankCmds) return;
+                fillDefaultRankCommands(txtRankSysName.Text);
+            };
+            txtRankCmdRank.TextChanged += delegate { if (!suppressRankSysEvents) autoFillRankCmds = false; };
+            txtRankCmdLb.TextChanged += delegate { if (!suppressRankSysEvents) autoFillRankCmds = false; };
+            txtRankCmdAdd.TextChanged += delegate { if (!suppressRankSysEvents) autoFillRankCmds = false; };
+            txtRankCmdSet.TextChanged += delegate { if (!suppressRankSysEvents) autoFillRankCmds = false; };
+
+            btnRankSysNew.Click += delegate
+            {
+                suppressRankSysEvents = true;
+                lstRankSystems.SelectedIndex = -1;
+                txtRankSysName.Text = "NeuesSystem";
+                txtRankDefs.Text = "Einsteiger;0\r\nFortgeschritten;10\r\nProfi;50";
+                txtRankTimerPts.Text = "1";
+                chkRankCmdsEnabled.IsChecked = true;
+                chkRankIncludeTimer.IsChecked = false;
+                txtRankSysStats.Text = "Neues Rangsystem (noch nicht gespeichert)";
+                suppressRankSysEvents = false;
+                autoFillRankCmds = true;
+                fillDefaultRankCommands("NeuesSystem");
+                txtRankActionStatus.Text = "Name, Commands und Ränge anpassen → dann 'Ränge live speichern' oder '.sb-Paket erstellen & kopieren'.";
+                txtRankSysName.Focus();
+                txtRankSysName.SelectAll();
+            };
+
+            btnRankSysScan.Click += delegate
+            {
+                string currentName = (txtRankSysName.Text ?? "").Trim();
+                refreshRankSystemsList(currentName);
+                txtFooterStatus.Text = "🔄 " + discoveredRankSystems.Count + " Rangsystem(e) erkannt.";
+            };
+
+            btnRankDiscover.Click += delegate
+            {
+                string probeName = (txtRankDiscover.Text ?? "").Trim();
+                if (!IsValidRankSystemName(probeName))
+                {
+                    txtRankActionStatus.Text = "⚠️ Ungültiger Systemname (nur Buchstaben, Ziffern, Leerzeichen, _ und -).";
+                    return;
+                }
+                int rCount, lbCount;
+                bool exists = TryProbeRankSystem(probeName, out rCount, out lbCount);
+                if (exists)
+                {
+                    lock (StateLock) { RegisterKnownSystemUnsafe(probeName); }
+                    txtRankDiscover.Text = "";
+                    refreshRankSystemsList(probeName);
+                    txtRankActionStatus.Text = "✅ System '" + probeName + "' gefunden (" + rCount + " Ränge, " + lbCount + " LB-Einträge) & aufgenommen!";
+                    txtFooterStatus.Text = "✅ Rangsystem '" + probeName + "' erkannt und hinzugefügt.";
+                }
+                else
+                {
+                    txtRankActionStatus.Text = "ℹ️ Kein bestehendes System '" + probeName + "' in Streamer.bot gefunden. Klicke auf '➕ Neu', um es anzulegen.";
+                }
+            };
+
+            btnRankSaveLive.Click += delegate
+            {
+                string sysName = (txtRankSysName.Text ?? "").Trim();
+                if (!IsValidRankSystemName(sysName))
+                {
+                    txtRankActionStatus.Text = "⚠️ Ungültiger Rangsystem-Name (max. 48 Zeichen: A-Z, 0-9, _, -, Leerzeichen).";
+                    return;
+                }
+                List<RankData> parsedRanks;
+                string parseErr;
+                if (!ParseRankDefinitionsText(txtRankDefs.Text, out parsedRanks, out parseErr))
+                {
+                    txtRankActionStatus.Text = "⚠️ " + parseErr;
+                    return;
+                }
+                SaveRankDefinitionsForSystem(sysName, parsedRanks);
+                refreshRankSystemsList(sysName);
+                txtRankActionStatus.Text = "✅ Rangsystem '" + sysName + "' mit " + parsedRanks.Count + " Rang/Rängen live in Streamer.bot gespeichert!";
+                txtFooterStatus.Text = "✅ Live gespeichert: " + sysName + " (" + parsedRanks.Count + " Ränge)";
+            };
+
+            btnRankExportSb.Click += delegate
+            {
+                string sysName = (txtRankSysName.Text ?? "").Trim();
+                if (!IsValidRankSystemName(sysName))
+                {
+                    txtRankActionStatus.Text = "⚠️ Ungültiger Rangsystem-Name (max. 48 Zeichen: A-Z, 0-9, _, -, Leerzeichen).";
+                    return;
+                }
+                List<RankData> parsedRanks;
+                string parseErr;
+                if (!ParseRankDefinitionsText(txtRankDefs.Text, out parsedRanks, out parseErr))
+                {
+                    txtRankActionStatus.Text = "⚠️ " + parseErr;
+                    return;
+                }
+                int timerPts = 1;
+                if (!int.TryParse((txtRankTimerPts.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out timerPts) || timerPts < 1)
+                    timerPts = 1;
+
+                try
+                {
+                    SaveRankDefinitionsForSystem(sysName, parsedRanks);
+
+                    var cfg = new RankSystemExportConfig
+                    {
+                        SystemName = sysName,
+                        Ranks = parsedRanks,
+                        CmdUserRank = (txtRankCmdRank.Text ?? "").Trim(),
+                        CmdLeaderboard = (txtRankCmdLb.Text ?? "").Trim(),
+                        CmdAddPoints = (txtRankCmdAdd.Text ?? "").Trim(),
+                        CmdSetPoints = (txtRankCmdSet.Text ?? "").Trim(),
+                        CommandsEnabled = chkRankCmdsEnabled.IsChecked == true,
+                        IncludeTimer = chkRankIncludeTimer.IsChecked == true,
+                        TimerPointsPerTick = timerPts,
+                        TopPlaces = 10
+                    };
+
+                    string sbString = BuildRankSystemSbExport(cfg);
+                    string exportDir = GetExportsDirectory();
+                    Directory.CreateDirectory(exportDir);
+                    string exportFile = Path.Combine(exportDir, sysName + ".sb");
+                    File.WriteAllText(exportFile, sbString, Encoding.ASCII);
+
+                    bool copied = TryCopyToClipboard(sbString);
+                    refreshRankSystemsList(sysName);
+
+                    string clipNote = copied
+                        ? " & in die Zwischenablage kopiert! Jetzt in Streamer.bot: Import → Strg+V → Import."
+                        : " (Datei öffnen & Inhalt in Streamer.bot → Import einfügen).";
+                    txtRankActionStatus.Text = "📦 Paket für '[sbot_multirank] Multirank - " + sysName + "' gespeichert (" + exportFile + ")" + clipNote;
+                    txtFooterStatus.Text = "📦 .sb-Paket erstellt: " + sysName + ".sb" + (copied ? " (Zwischenablage bereit!)" : "");
+                }
+                catch (Exception ex)
+                {
+                    txtRankActionStatus.Text = "❌ Export fehlgeschlagen: " + SanitizeLogText(ex.Message);
+                }
+            };
+
+            btnRankOpenExports.Click += delegate
+            {
+                try
+                {
+                    string exportDir = GetExportsDirectory();
+                    Directory.CreateDirectory(exportDir);
+                    Process.Start("explorer.exe", exportDir);
+                }
+                catch (Exception ex)
+                {
+                    txtFooterStatus.Text = "⚠️ Ordner konnte nicht geöffnet werden: " + SanitizeLogText(ex.Message);
+                }
+            };
+
+            refreshRankSystemsList(null);
 
             // Tab 3: Sprache & Texte
             var cmbLang = (ComboBox)win.FindName("CmbLang");
@@ -5782,7 +7028,7 @@ public class CPHInline
     <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgNav}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""12,0"">
       <StackPanel Orientation=""Horizontal"">
         <Button x:Name=""NavBtn0"" Content=""1. Allgemein"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn1"" Content=""2. Multi-Abfragen"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn1"" Content=""2. Rangsysteme"" Style=""{StaticResource NavButton}""/>
         <Button x:Name=""NavBtn2"" Content=""3. Sprache &amp; Texte"" Style=""{StaticResource NavButton}""/>
         <Button x:Name=""NavBtn3"" Content=""4. Update &amp; Kanal"" Style=""{StaticResource NavButton}""/>
         <Button x:Name=""NavBtn4"" Content=""5. System &amp; Status"" Style=""{StaticResource NavButton}""/>
@@ -5965,80 +7211,218 @@ public class CPHInline
         </Grid>
       </Grid>
 
-      <!-- TAB 2: MULTI-ABFRAGEN -->
+      <!-- TAB 2: RANGSYSTEME & MULTI-ABFRAGEN -->
       <Grid x:Name=""TabPanel1"" Visibility=""Collapsed"">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width=""260""/>
-          <ColumnDefinition Width=""14""/>
-          <ColumnDefinition Width=""*""/>
-        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height=""Auto""/>
+          <RowDefinition Height=""12""/>
+          <RowDefinition Height=""*""/>
+        </Grid.RowDefinitions>
 
-        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
-          <DockPanel LastChildFill=""True"">
-            <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""📋 MULTI-ABFRAGE-PRESETS"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
-              <Grid Margin=""0,0,0,10"">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width=""*""/>
-                  <ColumnDefinition Width=""8""/>
-                  <ColumnDefinition Width=""*""/>
-                </Grid.ColumnDefinitions>
-                <Button x:Name=""BtnMultiAdd"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
-                <Button x:Name=""BtnMultiDelete"" Grid.Column=""2"" Content=""🗑️ Löschen"" Style=""{StaticResource DangerButton}"" Padding=""8,6""/>
-              </Grid>
-            </StackPanel>
-
-            <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,12,0,0"">
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
-              <TextBlock Text=""⚙️ GLOBALE MULTI-DEFAULTS"" Style=""{StaticResource CardTitleStyle}""/>
-              <TextBlock Text=""Standard-Pause zwischen Nachrichten (ms)"" FontSize=""12"" Margin=""0,0,0,4""/>
-              <TextBox x:Name=""TxtMultiDefaultDelay"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
-              <CheckBox x:Name=""ChkMultiDefaultSkipEmpty"" Content=""Leere Systeme standardmäßig überspringen"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
-            </StackPanel>
-
-            <ListBox x:Name=""LstMultiPresets"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
-          </DockPanel>
+        <Border Grid.Row=""0"" Background=""#191920"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""8"" Padding=""8,6"">
+          <StackPanel Orientation=""Horizontal"">
+            <Button x:Name=""Tab2SubBtn0"" Content=""🏆 Rangsysteme"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""14,6""/>
+            <Button x:Name=""Tab2SubBtn1"" Content=""📋 Multi-Abfragen (!top10 / !rank)"" Style=""{StaticResource DarkButton}"" Padding=""14,6""/>
+          </StackPanel>
         </Border>
 
-        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
-          <DockPanel LastChildFill=""False"">
-            <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""✏️ PRESET-KONFIGURATION (!top10 / !rank)"" Style=""{StaticResource CardTitleStyle}""/>
-              <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+        <!-- SUB-TAB 2.1: RANGSYSTEME FINDEN, VERWALTEN & ERSTELLEN -->
+        <Grid x:Name=""Tab2SubPanel0"" Grid.Row=""2"" Visibility=""Visible"">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width=""260""/>
+            <ColumnDefinition Width=""14""/>
+            <ColumnDefinition Width=""*""/>
+          </Grid.ColumnDefinitions>
 
-              <TextBlock Text=""Preset-Name (für Action-Argument multiPreset)"" Margin=""0,0,0,4""/>
-              <TextBox x:Name=""TxtMultiName"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+          <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""True"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <TextBlock Text=""🏆 ERKANNTE RANGSYSTEME"" Style=""{StaticResource CardTitleStyle}""/>
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+                <Grid Margin=""0,0,0,8"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""8""/>
+                    <ColumnDefinition Width=""*""/>
+                  </Grid.ColumnDefinitions>
+                  <Button x:Name=""BtnRankSysNew"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnRankSysScan"" Grid.Column=""2"" Content=""🔄 Scannen"" Style=""{StaticResource DarkButton}"" Padding=""8,6""/>
+                </Grid>
+              </StackPanel>
 
-              <TextBlock Text=""Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)"" Margin=""0,0,0,4""/>
-              <TextBox x:Name=""TxtMultiSystems"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
-              <TextBlock Text=""Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,12""/>
+              <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,10,0,0"">
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,8""/>
+                <TextBlock Text=""🔍 SYSTEM SUCHEN / AUFNEHMEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Prüft, ob ein System bereits in Streamer.bot existiert, und nimmt es in die Liste auf."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""6""/>
+                    <ColumnDefinition Width=""Auto""/>
+                  </Grid.ColumnDefinitions>
+                  <TextBox x:Name=""TxtRankDiscover"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}""/>
+                  <Button x:Name=""BtnRankDiscover"" Grid.Column=""2"" Content=""Prüfen"" Style=""{StaticResource DarkButton}"" Padding=""10,6""/>
+                </Grid>
+              </StackPanel>
 
-              <Grid Margin=""0,0,0,12"">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width=""*""/>
-                  <ColumnDefinition Width=""14""/>
-                  <ColumnDefinition Width=""*""/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column=""0"">
-                  <TextBlock Text=""Top-Plätze für Leaderboard (1–25)"" Margin=""0,0,0,4""/>
-                  <TextBox x:Name=""TxtMultiTopPlaces"" Style=""{StaticResource DarkTextBox}""/>
+              <ListBox x:Name=""LstRankSystems"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""True"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <Grid Margin=""0,0,0,6"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""Auto""/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Grid.Column=""0"" Text=""✨ RANGSYSTEM BEARBEITEN / NEU ERSTELLEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0""/>
+                  <TextBlock x:Name=""TxtRankSysStats"" Grid.Column=""1"" Text="""" Foreground=""#9A9AB0"" FontSize=""11.5"" VerticalAlignment=""Center""/>
+                </Grid>
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+
+                <Grid Margin=""0,0,0,8"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""12""/>
+                    <ColumnDefinition Width=""110""/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column=""0"">
+                    <TextBlock Text=""Rangsystem-Name (z. B. Potsgeworfen, Zelda, Saison1)"" FontSize=""12"" Margin=""0,0,0,4""/>
+                    <TextBox x:Name=""TxtRankSysName"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                  <StackPanel Grid.Column=""2"">
+                    <TextBlock Text=""Punkte/Tick"" FontSize=""12"" Margin=""0,0,0,4""/>
+                    <TextBox x:Name=""TxtRankTimerPts"" Style=""{StaticResource DarkTextBox}"" Text=""1""/>
+                  </StackPanel>
+                </Grid>
+
+                <Grid Margin=""0,0,0,8"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""10""/>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""10""/>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""10""/>
+                    <ColumnDefinition Width=""*""/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column=""0"">
+                    <TextBlock Text=""Rank-Command"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBox x:Name=""TxtRankCmdRank"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                  <StackPanel Grid.Column=""2"">
+                    <TextBlock Text=""Top10-Command"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBox x:Name=""TxtRankCmdLb"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                  <StackPanel Grid.Column=""4"">
+                    <TextBlock Text=""Add-Command (Mod)"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBox x:Name=""TxtRankCmdAdd"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                  <StackPanel Grid.Column=""6"">
+                    <TextBlock Text=""Set-Command (Mod)"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBox x:Name=""TxtRankCmdSet"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                </Grid>
+
+                <StackPanel Orientation=""Horizontal"" Margin=""0,0,0,8"">
+                  <CheckBox x:Name=""ChkRankCmdsEnabled"" Content=""Commands beim Import aktivieren"" IsChecked=""True"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12"" Margin=""0,0,18,0""/>
+                  <CheckBox x:Name=""ChkRankIncludeTimer"" Content=""Watchtime-Timer-Action (Present Viewers) mit erzeugen"" IsChecked=""False"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
                 </StackPanel>
-                <StackPanel Grid.Column=""2"">
-                  <TextBlock Text=""Pause zwischen Chat-Nachrichten (0–5000 ms)"" Margin=""0,0,0,4""/>
-                  <TextBox x:Name=""TxtMultiDelayMs"" Style=""{StaticResource DarkTextBox}""/>
-                </StackPanel>
-              </Grid>
 
-              <CheckBox x:Name=""ChkMultiSkipEmpty"" Content=""Leere / nicht initialisierte Systeme im Chat überspringen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
-              <CheckBox x:Name=""ChkMultiSendChat"" Content=""Chat-Ausgabe für dieses Preset aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
-            </StackPanel>
+                <TextBlock Text=""Rang-Definitionen (eine Zeile pro Rang: Rangname;Punkte)"" FontSize=""12"" Margin=""0,0,0,4""/>
+              </StackPanel>
 
-            <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
-              <TextBlock x:Name=""TxtMultiUsageHint"" Foreground=""#D0D0E4"" FontFamily=""Consolas"" FontSize=""11.5"" TextWrapping=""Wrap"" LineHeight=""18""/>
-            </Border>
-          </DockPanel>
-        </Border>
+              <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,10,0,0"">
+                <TextBlock x:Name=""TxtRankActionStatus"" Text=""Erstellt die Gruppe [sbot_multirank] Multirank - &lt;Name&gt; inkl. addPoints(), setWatchPoints(), User-Rank, Leaderboard &amp; Admin-Actions als .sb-Paket."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,8""/>
+                <WrapPanel Orientation=""Horizontal"">
+                  <Button x:Name=""BtnRankSaveLive"" Content=""💾 Ränge live speichern"" Style=""{StaticResource GreenButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankExportSb"" Content=""📦 .sb-Paket erstellen &amp; kopieren"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankOpenExports"" Content=""📂 Exports-Ordner"" Style=""{StaticResource DarkButton}"" Padding=""12,7""/>
+                </WrapPanel>
+              </StackPanel>
+
+              <TextBox x:Name=""TxtRankDefs"" Style=""{StaticResource DarkTextBox}"" AcceptsReturn=""True"" VerticalScrollBarVisibility=""Auto"" FontFamily=""Consolas"" FontSize=""12"" VerticalContentAlignment=""Top""/>
+            </DockPanel>
+          </Border>
+        </Grid>
+
+        <!-- SUB-TAB 2.2: MULTI-ABFRAGEN (!top10 / !rank) -->
+        <Grid x:Name=""Tab2SubPanel1"" Grid.Row=""2"" Visibility=""Collapsed"">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width=""260""/>
+            <ColumnDefinition Width=""14""/>
+            <ColumnDefinition Width=""*""/>
+          </Grid.ColumnDefinitions>
+
+          <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""True"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <TextBlock Text=""📋 MULTI-ABFRAGE-PRESETS"" Style=""{StaticResource CardTitleStyle}""/>
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+                <Grid Margin=""0,0,0,10"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""8""/>
+                    <ColumnDefinition Width=""*""/>
+                  </Grid.ColumnDefinitions>
+                  <Button x:Name=""BtnMultiAdd"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnMultiDelete"" Grid.Column=""2"" Content=""🗑️ Löschen"" Style=""{StaticResource DangerButton}"" Padding=""8,6""/>
+                </Grid>
+              </StackPanel>
+
+              <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,12,0,0"">
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
+                <TextBlock Text=""⚙️ GLOBALE MULTI-DEFAULTS"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock Text=""Standard-Pause zwischen Nachrichten (ms)"" FontSize=""12"" Margin=""0,0,0,4""/>
+                <TextBox x:Name=""TxtMultiDefaultDelay"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
+                <CheckBox x:Name=""ChkMultiDefaultSkipEmpty"" Content=""Leere Systeme standardmäßig überspringen"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
+              </StackPanel>
+
+              <ListBox x:Name=""LstMultiPresets"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
+            </DockPanel>
+          </Border>
+
+          <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
+            <DockPanel LastChildFill=""False"">
+              <StackPanel DockPanel.Dock=""Top"">
+                <TextBlock Text=""✏️ PRESET-KONFIGURATION (!top10 / !rank)"" Style=""{StaticResource CardTitleStyle}""/>
+                <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
+
+                <TextBlock Text=""Preset-Name (für Action-Argument multiPreset)"" Margin=""0,0,0,4""/>
+                <TextBox x:Name=""TxtMultiName"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
+
+                <TextBlock Text=""Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)"" Margin=""0,0,0,4""/>
+                <TextBox x:Name=""TxtMultiSystems"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,12""/>
+
+                <Grid Margin=""0,0,0,12"">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width=""*""/>
+                    <ColumnDefinition Width=""14""/>
+                    <ColumnDefinition Width=""*""/>
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column=""0"">
+                    <TextBlock Text=""Top-Plätze für Leaderboard (1–25)"" Margin=""0,0,0,4""/>
+                    <TextBox x:Name=""TxtMultiTopPlaces"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                  <StackPanel Grid.Column=""2"">
+                    <TextBlock Text=""Pause zwischen Chat-Nachrichten (0–5000 ms)"" Margin=""0,0,0,4""/>
+                    <TextBox x:Name=""TxtMultiDelayMs"" Style=""{StaticResource DarkTextBox}""/>
+                  </StackPanel>
+                </Grid>
+
+                <CheckBox x:Name=""ChkMultiSkipEmpty"" Content=""Leere / nicht initialisierte Systeme im Chat überspringen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
+                <CheckBox x:Name=""ChkMultiSendChat"" Content=""Chat-Ausgabe für dieses Preset aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
+              </StackPanel>
+
+              <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
+                <TextBlock x:Name=""TxtMultiUsageHint"" Foreground=""#D0D0E4"" FontFamily=""Consolas"" FontSize=""11.5"" TextWrapping=""Wrap"" LineHeight=""18""/>
+              </Border>
+            </DockPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- TAB 3: SPRACHE & TEXTE -->

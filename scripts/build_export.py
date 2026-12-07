@@ -325,7 +325,11 @@ def build_settings_language_action() -> tuple:
         sa_set_arg("lang:mrMsgSystemNotFound", "mrMsgSystemNotFound", '⚠️ Das Rangsystem "%system%" wurde noch nicht initialisiert.', 4),
         sa_set_arg("lang:mrMsgPointsSet", "mrMsgPointsSet", '✅ Punkte für %targetUser% im System "%system%" wurden auf %points% gesetzt.', 5),
         sa_set_arg("lang:mrMsgPointsReset", "mrMsgPointsReset", '✅ Punkte für %targetUser% im System "%system%" wurden zurückgesetzt.', 6),
-        sa_set_arg("lang:mrMsgInvalidPoints", "mrMsgInvalidPoints", "❌ %user%, bitte gib eine gültige Punktezahl an!", 7),
+        sa_set_arg("lang:mrMsgPointsAdded", "mrMsgPointsAdded", '✅ +%amount% Punkte für %targetUser% im System "%system%" hinzugefügt! Aktuell: %points%.', 7),
+        sa_set_arg("lang:mrMsgPointsRemoved", "mrMsgPointsRemoved", '✅ %amount% Punkte bei %targetUser% im System "%system%" abgezogen! Aktuell: %points%.', 8),
+        sa_set_arg("lang:mrMsgPointsRemovedReset", "mrMsgPointsRemovedReset", '✅ %amount% Punkte bei %targetUser% im System "%system%" abgezogen! Aktuell: 0 (zurückgesetzt).', 9),
+        sa_set_arg("lang:mrMsgMissingTargetUser", "mrMsgMissingTargetUser", "❌ %user%, bitte gib einen Ziel-User an!", 10),
+        sa_set_arg("lang:mrMsgInvalidPoints", "mrMsgInvalidPoints", "❌ %user%, bitte gib eine gültige Punktezahl an!", 11),
     ], "#00BFFF")
 
     grp_lb = sa_group("lang:grp:lb", "2. Leaderboard", 1, [
