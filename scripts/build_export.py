@@ -20,7 +20,7 @@ MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
 
-VERSION = "1.0.0"
+VERSION = "2.0.0-dev"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
 NS_UUID = uuid.UUID("7d7730ce-ff4c-44d0-80a4-ae9015357e59")
 
@@ -58,6 +58,10 @@ PORTABLE_REFERENCES = [
     r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll",
     r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Core.dll",
     r".\Newtonsoft.Json.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationFramework.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\PresentationCore.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll",
+    r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Xaml.dll",
 ]
 
 ZELDA_RANKS = [
@@ -269,10 +273,30 @@ def build_core_action(main_cs_bytes: bytes) -> dict:
     }
     return make_action(
         CORE_ACTION_ID,
-        "[Multirank] Core Engine",
-        "[Multirank] Core",
+        "[Multirank] - Core - Main Engine",
+        "[sbot_multirank] Multirank - Core",
         [csharp_sa],
         triggers=[],
+    )
+
+
+def build_settings_gui_action() -> dict:
+    act_id = gid("action:settings:gui")
+    return make_action(
+        act_id,
+        "[Multirank] - Settings GUI - Open GUI",
+        "[sbot_multirank] Multirank - Settings GUI",
+        [
+            sa_comment("gui:comment", "Opens the native WPF Dark-Mode Settings GUI (click Test on the Test trigger)", 0, "#9146FF"),
+            sa_exec_method("gui:exec", "OpenSettingsGui", 1),
+        ],
+        triggers=[{
+            "variables": {},
+            "id": gid("trig:settings:gui:test"),
+            "type": 702,
+            "enabled": True,
+            "exclusions": [],
+        }],
     )
 
 
@@ -287,7 +311,7 @@ def build_settings_config_action() -> tuple:
         sa_set_arg("cfg:checkUpdates", "multirankCheckForUpdates", True, 5),
         sa_set_arg("cfg:notifyUpdates", "multirankUpdateNotifyChat", True, 6),
     ]
-    return act_id, make_action(act_id, "[Multirank] Settings - Config", "[Multirank] Settings", sub_actions)
+    return act_id, make_action(act_id, "[Multirank] - Settings GUI - Legacy Config", "[sbot_multirank] Multirank - Settings GUI", sub_actions)
 
 
 def build_settings_language_action() -> tuple:
@@ -301,7 +325,11 @@ def build_settings_language_action() -> tuple:
         sa_set_arg("lang:mrMsgSystemNotFound", "mrMsgSystemNotFound", '⚠️ Das Rangsystem "%system%" wurde noch nicht initialisiert.', 4),
         sa_set_arg("lang:mrMsgPointsSet", "mrMsgPointsSet", '✅ Punkte für %targetUser% im System "%system%" wurden auf %points% gesetzt.', 5),
         sa_set_arg("lang:mrMsgPointsReset", "mrMsgPointsReset", '✅ Punkte für %targetUser% im System "%system%" wurden zurückgesetzt.', 6),
-        sa_set_arg("lang:mrMsgInvalidPoints", "mrMsgInvalidPoints", "❌ %user%, bitte gib eine gültige Punktezahl an!", 7),
+        sa_set_arg("lang:mrMsgPointsAdded", "mrMsgPointsAdded", '✅ +%amount% Punkte für %targetUser% im System "%system%" hinzugefügt! Aktuell: %points%.', 7),
+        sa_set_arg("lang:mrMsgPointsRemoved", "mrMsgPointsRemoved", '✅ %amount% Punkte bei %targetUser% im System "%system%" abgezogen! Aktuell: %points%.', 8),
+        sa_set_arg("lang:mrMsgPointsRemovedReset", "mrMsgPointsRemovedReset", '✅ %amount% Punkte bei %targetUser% im System "%system%" abgezogen! Aktuell: 0 (zurückgesetzt).', 9),
+        sa_set_arg("lang:mrMsgMissingTargetUser", "mrMsgMissingTargetUser", "❌ %user%, bitte gib einen Ziel-User an!", 10),
+        sa_set_arg("lang:mrMsgInvalidPoints", "mrMsgInvalidPoints", "❌ %user%, bitte gib eine gültige Punktezahl an!", 11),
     ], "#00BFFF")
 
     grp_lb = sa_group("lang:grp:lb", "2. Leaderboard", 1, [
@@ -314,9 +342,14 @@ def build_settings_language_action() -> tuple:
     grp_admin = sa_group("lang:grp:admin", "3. System & Admin", 2, [
         sa_set_arg("lang:mrMsgPermissionDenied", "mrMsgPermissionDenied", "❌ %user%, du hast keine Berechtigung für diesen Befehl! (Nur Moderatoren/Broadcaster)", 0),
         sa_set_arg("lang:mrMsgSystemInitialized", "mrMsgSystemInitialized", '✅ Rangsystem "%system%" initialisiert.', 1),
-        sa_set_arg("lang:mrMsgSystemReset", "mrMsgSystemReset", '✅ Rangsystem "%system%" wurde zurückgesetzt.', 2),
-        sa_set_arg("lang:mrMsgExportSuccess", "mrMsgExportSuccess", '✅ Export für "%system%" gespeichert (%filePath%).', 3),
-        sa_set_arg("lang:mrMsgImportSuccess", "mrMsgImportSuccess", '✅ Import für "%system%" abgeschlossen.', 4),
+        sa_set_arg("lang:mrMsgSystemReset", "mrMsgSystemReset", '✅ Rangsystem "%system%" wurde zurückgesetzt (%count% User geleert).', 2),
+        sa_set_arg("lang:mrMsgSystemResetConfirm", "mrMsgSystemResetConfirm", '⚠️ @%user%: Rangsystem "%system%" (%count% User) wirklich komplett zurücksetzen? Bestätige innerhalb von %seconds%s mit "!resetRank confirm" oder brich mit "!resetRank cancel" ab.', 3),
+        sa_set_arg("lang:mrMsgSystemResetFailed", "mrMsgSystemResetFailed", '❌ Zurücksetzen des Rangsystems "%system%" fehlgeschlagen. Details im Streamer.bot-Log.', 4),
+        sa_set_arg("lang:mrMsgSystemResetCancelled", "mrMsgSystemResetCancelled", 'ℹ️ Zurücksetzen des Rangsystems "%system%" wurde abgebrochen.', 5),
+        sa_set_arg("lang:mrMsgSystemResetNoPending", "mrMsgSystemResetNoPending", "ℹ️ Keine aktive Reset-Anfrage vorhanden oder die Bestätigungszeit ist abgelaufen.", 6),
+        sa_set_arg("lang:mrMsgSystemResetUsage", "mrMsgSystemResetUsage", "ℹ️ Verwendung: !resetRank <System> | Bestätigen: !resetRank confirm | Abbrechen: !resetRank cancel", 7),
+        sa_set_arg("lang:mrMsgExportSuccess", "mrMsgExportSuccess", '✅ Export für "%system%" gespeichert (%filePath%).', 8),
+        sa_set_arg("lang:mrMsgImportSuccess", "mrMsgImportSuccess", '✅ Import für "%system%" abgeschlossen.', 9),
     ], "#00BFFF")
 
     grp_update = sa_group("lang:grp:update", "4. Update System", 3, [
@@ -349,7 +382,7 @@ def build_settings_language_action() -> tuple:
         custom_root,
     ]
     collapsed = [custom_root["id"], grp_ranks["id"], grp_lb["id"], grp_admin["id"], grp_update["id"]]
-    return act_id, make_action(act_id, "[Multirank] Settings - Language", "[Multirank] Settings", sub_actions, collapsed=collapsed)
+    return act_id, make_action(act_id, "[Multirank] - Settings GUI - Legacy Language", "[sbot_multirank] Multirank - Settings GUI", sub_actions, collapsed=collapsed)
 
 
 def build_timer_action(act_id: str, system_name: str, group: str, points_per_tick: int = 1) -> dict:
@@ -415,7 +448,7 @@ def build_timer_action(act_id: str, system_name: str, group: str, points_per_tic
     ]
     return make_action(
         act_id,
-        f"[Multirank] Timer - Add Points ({system_name})",
+        f"[Multirank] - {system_name} - Timer Add Points",
         group,
         sub_actions,
         triggers=[trig_simple(f"timer:{system_name}:trig", 124)],
@@ -440,7 +473,7 @@ def build_init_rank_action(act_id: str, system_name: str, group: str, ranks: lis
     sub_actions.append(sa_exec_method(f"init:{system_name}:exec", "InizialRankSystem", len(sub_actions)))
     return make_action(
         act_id,
-        f"[Multirank] Initialize - Rank System ({system_name})",
+        f"[Multirank] - {system_name} - Initialize Rank System",
         group,
         sub_actions,
         triggers=[trig_simple(f"init:{system_name}:trig", 706)],
@@ -467,8 +500,8 @@ def build_all():
     # Twitch Live / Offline tracking actions
     act_live = make_action(
         ACT_TWITCH_LIVE_ID,
-        "[Multirank] Checks - Twitch Live",
-        "[Multirank] Core",
+        "[Multirank] - Core - Checks (Twitch Live)",
+        "[sbot_multirank] Multirank - Core",
         [{
             "destination": 0,
             "variableName": "isTwitchLive",
@@ -487,8 +520,8 @@ def build_all():
     )
     act_off = make_action(
         ACT_TWITCH_OFF_ID,
-        "[Multirank] Checks - Twitch Offline",
-        "[Multirank] Core",
+        "[Multirank] - Core - Checks (Twitch Offline)",
+        "[sbot_multirank] Multirank - Core",
         [{
             "destination": 0,
             "variableName": "isTwitchLive",
@@ -513,8 +546,8 @@ def build_all():
 
     act_update_startup = make_action(
         gid("action:update:startup"),
-        "[Multirank] Update - Startup Check",
-        "[Multirank] Update",
+        "[Multirank] - Core - Startup Update Check",
+        "[sbot_multirank] Multirank - Core",
         [
             sa_run_action("upd:start:cfg", cfg_id, 0),
             sa_run_action("upd:start:lang", lang_id, 1),
@@ -524,8 +557,8 @@ def build_all():
     )
     act_update_manual = make_action(
         gid("action:update:manual"),
-        "[Multirank] Update - Check (!multirankUpdate)",
-        "[Multirank] Update",
+        "[Multirank] - Core - Update Check (!multirankUpdate)",
+        "[sbot_multirank] Multirank - Core",
         [
             sa_run_action("upd:man:cfg", cfg_id, 0),
             sa_run_action("upd:man:lang", lang_id, 1),
@@ -535,8 +568,8 @@ def build_all():
     )
     act_update_download = make_action(
         gid("action:update:download"),
-        "[Multirank] Update - 1-Click Download (!multirankGetUpdate)",
-        "[Multirank] Update",
+        "[Multirank] - Core - Update Download (!multirankGetUpdate)",
+        "[sbot_multirank] Multirank - Core",
         [
             sa_run_action("upd:dl:cfg", cfg_id, 0),
             sa_run_action("upd:dl:lang", lang_id, 1),
@@ -546,7 +579,7 @@ def build_all():
     )
 
     # Example 1: Giveaway Rank System
-    grp_gw = "[Multirank] Example - Giveaway"
+    grp_gw = "[sbot_multirank] Multirank - Examples (Giveaway)"
     act_init_gw = build_init_rank_action(ACT_INIT_GIVEAWAY_ID, "Giveaway", grp_gw, [
         ("nicht berechtigt", 0),
         ("berechtigt", 480),
@@ -554,7 +587,7 @@ def build_all():
     act_timer_gw = build_timer_action(ACT_TIMER_GIVEAWAY_ID, "Giveaway", grp_gw, 1)
     act_rank_gw = make_action(
         ACT_RANK_GIVEAWAY_ID,
-        "[Multirank] Command - User Rank (Giveaway)",
+        "[Multirank] - Giveaway - Command User Rank",
         grp_gw,
         [
             sa_run_action("gw:rank:cfg", cfg_id, 0),
@@ -568,7 +601,7 @@ def build_all():
     )
     act_lb_gw = make_action(
         ACT_LB_GIVEAWAY_ID,
-        "[Multirank] Command - Leaderboard (Giveaway)",
+        "[Multirank] - Giveaway - Command Leaderboard",
         grp_gw,
         [
             sa_run_action("gw:lb:cfg", cfg_id, 0),
@@ -583,7 +616,7 @@ def build_all():
     )
     act_set_gw = make_action(
         ACT_SET_GIVEAWAY_ID,
-        "[Multirank] Command - Set Points (Giveaway)",
+        "[Multirank] - Giveaway - Command Set Points",
         grp_gw,
         [
             sa_run_action("gw:set:cfg", cfg_id, 0),
@@ -599,7 +632,7 @@ def build_all():
     )
     act_reset_gw = make_action(
         ACT_RESET_GIVEAWAY_ID,
-        "[Multirank] Admin - Reset System (Giveaway)",
+        "[Multirank] - Giveaway - Admin Reset System",
         grp_gw,
         [
             sa_comment("gw:reset:warn", "Safety: Set confirmReset to True before running manually to wipe all Giveaway points!", 0, "#FF8000"),
@@ -612,7 +645,7 @@ def build_all():
     )
     act_export_gw = make_action(
         ACT_EXPORT_GIVEAWAY_ID,
-        "[Multirank] Admin - Export Points (Giveaway)",
+        "[Multirank] - Giveaway - Admin Export Points",
         grp_gw,
         [
             sa_run_action("gw:exp:cfg", cfg_id, 0),
@@ -625,7 +658,7 @@ def build_all():
     )
     act_import_gw = make_action(
         ACT_IMPORT_GIVEAWAY_ID,
-        "[Multirank] Admin - Import Points (Giveaway)",
+        "[Multirank] - Giveaway - Admin Import Points",
         grp_gw,
         [
             sa_run_action("gw:imp:cfg", cfg_id, 0),
@@ -638,7 +671,7 @@ def build_all():
     )
     act_rebuild_gw = make_action(
         ACT_REBUILD_GIVEAWAY_ID,
-        "[Multirank] Admin - Rebuild Leaderboard (Giveaway)",
+        "[Multirank] - Giveaway - Admin Rebuild Leaderboard",
         grp_gw,
         [
             sa_run_action("gw:reb:cfg", cfg_id, 0),
@@ -651,12 +684,12 @@ def build_all():
     )
 
     # Example 2: Zelda Rank System (42 ranks)
-    grp_zelda = "[Multirank] Example - Zelda"
+    grp_zelda = "[sbot_multirank] Multirank - Examples (Zelda)"
     act_init_z = build_init_rank_action(ACT_INIT_ZELDA_ID, "Zelda", grp_zelda, ZELDA_RANKS)
     act_timer_z = build_timer_action(ACT_TIMER_ZELDA_ID, "Zelda", grp_zelda, 1)
     act_rank_z = make_action(
         gid("action:zelda:rank"),
-        "[Multirank] Command - User Rank (Zelda)",
+        "[Multirank] - Zelda - Command User Rank",
         grp_zelda,
         [
             sa_run_action("z:rank:cfg", cfg_id, 0),
@@ -670,7 +703,7 @@ def build_all():
     )
     act_lb_z = make_action(
         ACT_LB_ZELDA_ID,
-        "[Multirank] Command - Leaderboard (Zelda)",
+        "[Multirank] - Zelda - Command Leaderboard",
         grp_zelda,
         [
             sa_run_action("z:lb:cfg", cfg_id, 0),
@@ -685,7 +718,7 @@ def build_all():
     )
     act_export_z = make_action(
         ACT_EXPORT_ZELDA_ID,
-        "[Multirank] Admin - Export Points (Zelda)",
+        "[Multirank] - Zelda - Admin Export Points",
         grp_zelda,
         [
             sa_run_action("z:exp:cfg", cfg_id, 0),
@@ -698,7 +731,7 @@ def build_all():
     )
     act_import_z = make_action(
         ACT_IMPORT_ZELDA_ID,
-        "[Multirank] Admin - Import MixItUp (Zelda)",
+        "[Multirank] - Zelda - Admin Import MixItUp",
         grp_zelda,
         [
             sa_run_action("z:imp:cfg", cfg_id, 0),
@@ -711,7 +744,7 @@ def build_all():
     )
     act_rebuild_z = make_action(
         ACT_REBUILD_ZELDA_ID,
-        "[Multirank] Admin - Rebuild Leaderboard (Zelda)",
+        "[Multirank] - Zelda - Admin Rebuild Leaderboard",
         grp_zelda,
         [
             sa_run_action("z:reb:cfg", cfg_id, 0),
@@ -723,28 +756,82 @@ def build_all():
         ],
     )
 
+    # Example 3: Multi-System Queries (!top10 & !rank — configured via GUI Tab 2 'Multi-Abfragen')
+    grp_multi = "[sbot_multirank] Multirank - Examples (Multi-System)"
+    cmd_multi_lb_id = gid("cmd:top10")
+    cmd_multi_rank_id = gid("cmd:rank")
+
+    act_multi_lb = make_action(
+        gid("action:multi:lb"),
+        "[Multirank] - Multi-System - Command Multi Leaderboard (Zelda + Giveaway)",
+        grp_multi,
+        [
+            sa_run_action("multi:lb:cfg", cfg_id, 0),
+            sa_run_action("multi:lb:lang", lang_id, 1),
+            sa_group("multi:lb:grp", "Multi-Leaderboard Settings (configured via Settings GUI Tab 2)", 2, [
+                sa_set_arg("multi:lb:preset", "multiPreset", "default", 0),
+            ], "#B31DA2FF"),
+            sa_exec_method("multi:lb:exec", "getMultiLeaderboard", 3),
+        ],
+        triggers=[trig_cmd("multi:lb:trig", cmd_multi_lb_id)],
+    )
+    act_multi_rank = make_action(
+        gid("action:multi:rank"),
+        "[Multirank] - Multi-System - Command Multi User Rank (Zelda + Giveaway)",
+        grp_multi,
+        [
+            sa_run_action("multi:rank:cfg", cfg_id, 0),
+            sa_run_action("multi:rank:lang", lang_id, 1),
+            sa_group("multi:rank:grp", "Multi-Rank Settings (configured via Settings GUI Tab 2)", 2, [
+                sa_set_arg("multi:rank:preset", "multiPreset", "default", 0),
+            ], "#B31DA2FF"),
+            sa_exec_method("multi:rank:exec", "GetMultiUserRank", 3),
+        ],
+        triggers=[trig_cmd("multi:rank:trig", cmd_multi_rank_id)],
+    )
+
+    # Admin Chat Command: 2-Step Rank System Reset (!resetRank <System> -> !resetRank confirm / cancel)
+    cmd_reset_rank_id = gid("cmd:resetRank")
+    act_reset_cmd = make_action(
+        gid("action:admin:resetRankCmd"),
+        "[Multirank] - Core - Command Reset System (!resetRank)",
+        "[sbot_multirank] Multirank - Core",
+        [
+            sa_run_action("resetcmd:cfg", cfg_id, 0),
+            sa_run_action("resetcmd:lang", lang_id, 1),
+            sa_exec_method("resetcmd:exec", "RequestResetSystem", 2),
+        ],
+        triggers=[trig_cmd("resetcmd:trig", cmd_reset_rank_id)],
+    )
+
     commands = [
-        make_command(cmd_update_id, "[Multirank] Update Check", "!multirankUpdate", "[Multirank] Update", enabled=True),
-        make_command(cmd_getupdate_id, "[Multirank] Get Update", "!multirankGetUpdate", "[Multirank] Update", enabled=True),
-        make_command(CMD_RANK_GIVEAWAY_ID, "[Multirank] Rank (Giveaway)", "!gs", "[Multirank] Commands", enabled=True),
-        make_command(CMD_LB_GIVEAWAY_ID, "[Multirank] Leaderboard (Giveaway)", "!top10gs", "[Multirank] Commands", enabled=True),
-        make_command(CMD_SET_GIVEAWAY_ID, "[Multirank] Set Points (Giveaway)", "!setGwPoints", "[Multirank] Commands", enabled=True),
-        make_command(cmd_rank_zelda_id, "[Multirank] Rank (Zelda)", "!zrank", "[Multirank] Commands", enabled=True),
-        make_command(CMD_LB_ZELDA_ID, "[Multirank] Leaderboard (Zelda)", "!top10z", "[Multirank] Commands", enabled=True),
+        make_command(cmd_update_id, "[Multirank] Update Check", "!multirankUpdate", "[sbot_multirank] Multirank - Update", enabled=True),
+        make_command(cmd_getupdate_id, "[Multirank] Get Update", "!multirankGetUpdate", "[sbot_multirank] Multirank - Update", enabled=True),
+        make_command(cmd_reset_rank_id, "[Multirank] Reset Rank System (2-Step Confirm)", "!resetRank", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(CMD_RANK_GIVEAWAY_ID, "[Multirank] Rank (Giveaway)", "!gs", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(CMD_LB_GIVEAWAY_ID, "[Multirank] Leaderboard (Giveaway)", "!top10gs", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(CMD_SET_GIVEAWAY_ID, "[Multirank] Set Points (Giveaway)", "!setGwPoints", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(cmd_rank_zelda_id, "[Multirank] Rank (Zelda)", "!zrank", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(CMD_LB_ZELDA_ID, "[Multirank] Leaderboard (Zelda)", "!top10z", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(cmd_multi_lb_id, "[Multirank] Multi Leaderboard (Zelda + Giveaway)", "!top10", "[sbot_multirank] Multirank - Commands", enabled=True),
+        make_command(cmd_multi_rank_id, "[Multirank] Multi User Rank (Zelda + Giveaway)", "!rank", "[sbot_multirank] Multirank - Commands", enabled=True),
     ]
+
+    act_settings_gui = build_settings_gui_action()
 
     full_export = {
         "meta": {
             "name": "sbot_multirank (Full Setup)",
             "author": "NEoShadow02",
             "version": VERSION,
-            "description": "Multirank System for Streamer.bot with 8-language i18n, multiple independent rank systems, leaderboards, backup/restore, and GitHub Releases 1-click updater.",
+            "description": "Multirank System for Streamer.bot with native WPF Dark-Mode Settings GUI, 8-language i18n, multiple independent rank systems, multi-system queries, leaderboards, backup/restore, and GitHub Dual-Channel 1-click updater.",
             "autoRunAction": None,
             "minimumVersion": None,
         },
         "data": {
             "actions": [
                 core_action,
+                act_settings_gui,
                 act_live,
                 act_off,
                 cfg_action,
@@ -752,6 +839,7 @@ def build_all():
                 act_update_startup,
                 act_update_manual,
                 act_update_download,
+                act_reset_cmd,
                 act_init_gw,
                 act_timer_gw,
                 act_rank_gw,
@@ -768,6 +856,8 @@ def build_all():
                 act_export_z,
                 act_import_z,
                 act_rebuild_z,
+                act_multi_lb,
+                act_multi_rank,
             ],
             "queues": [],
             "commands": commands,
