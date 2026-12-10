@@ -5898,6 +5898,8 @@ public class CPHInline
                 runAsyncUpdateCheck(working.UpdateChannel, true);
             };
 
+            Action saveGuiSettingsSilent = null;
+
             btnDlUpdate.Click += delegate
             {
                 string chan = working.UpdateChannel;
@@ -5918,13 +5920,22 @@ public class CPHInline
                                 styleUpdateBanner("outdated");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " (" + chan.ToUpperInvariant() + ")";
                                 txtUpdBannerStatus.Text = "Download fehlgeschlagen: " + res.ErrorMessage;
+                                MessageBox.Show(win, "Update-Download fehlgeschlagen:\n" + res.ErrorMessage, "Update fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
                             }
                             else
                             {
-                                string clipHint = res.CopiedToClipboard ? " (in Zwischenablage kopiert!)" : "";
+                                if (!res.CopiedToClipboard && !string.IsNullOrEmpty(res.FilePath) && File.Exists(res.FilePath))
+                                {
+                                    try { Clipboard.SetText(File.ReadAllText(res.FilePath, Encoding.UTF8)); } catch { }
+                                }
+                                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
                                 styleUpdateBanner("ok");
-                                txtUpdBannerVer.Text = "v" + res.TargetLabel + " geladen";
-                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint;
+                                string version = "v" + res.TargetLabel;
+                                string msg = "Update " + version + " gespeichert (" + FormatChatSafePath(res.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                                txtUpdBannerVer.Text = version + " geladen";
+                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false);
+                                MessageBox.Show(win, msg, "Update heruntergeladen", MessageBoxButton.OK, MessageBoxImage.Information);
+                                win.Close();
                             }
                         }));
                     }
@@ -5934,6 +5945,8 @@ public class CPHInline
 
             btnRollback.Click += delegate
             {
+                rbChanStable.IsChecked = true;
+                working.UpdateChannel = "stable";
                 btnRollback.IsEnabled = false;
                 txtUpdBannerStatus.Text = "Lade letztes Stable-Release herunter...";
                 ThreadPool.QueueUserWorkItem(delegate
@@ -5951,13 +5964,22 @@ public class CPHInline
                                 styleUpdateBanner("outdated");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " (STABLE)";
                                 txtUpdBannerStatus.Text = "Rollback fehlgeschlagen: " + res.ErrorMessage;
+                                MessageBox.Show(win, "Rollback fehlgeschlagen:\n" + res.ErrorMessage, "Rollback fehlgeschlagen", MessageBoxButton.OK, MessageBoxImage.Warning);
                             }
                             else
                             {
-                                string clipHint = res.CopiedToClipboard ? " (in Zwischenablage kopiert!)" : "";
+                                if (!res.CopiedToClipboard && !string.IsNullOrEmpty(res.FilePath) && File.Exists(res.FilePath))
+                                {
+                                    try { Clipboard.SetText(File.ReadAllText(res.FilePath, Encoding.UTF8)); } catch { }
+                                }
+                                if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
                                 styleUpdateBanner("ok");
-                                txtUpdBannerVer.Text = "Rollback: v" + res.TargetLabel;
-                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false) + clipHint;
+                                string version = "v" + res.TargetLabel;
+                                string msg = "Rollback auf " + version + " gespeichert (" + FormatChatSafePath(res.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                                txtUpdBannerVer.Text = "Rollback: " + version;
+                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false);
+                                MessageBox.Show(win, msg, "Stable Rollback bereit", MessageBoxButton.OK, MessageBoxImage.Information);
+                                win.Close();
                             }
                         }));
                     }
@@ -6406,6 +6428,23 @@ public class CPHInline
             btnClOpenGitHub.Click += delegate
             {
                 try { Process.Start(new ProcessStartInfo(GitHubRepoUrl) { UseShellExecute = true }); } catch { }
+            };
+
+            saveGuiSettingsSilent = delegate
+            {
+                saveCurrentMultiPresetFields();
+                working.SendChatResponses = chkSendChat.IsChecked == true;
+                working.BotGroupName = (txtBotGroup.Text ?? "").Trim();
+                working.BackupFolder = (txtBackupFolder.Text ?? "").Trim();
+                working.Debug = chkDebug.IsChecked == true;
+                working.CheckForUpdates = chkAutoUpd.IsChecked == true;
+                working.UpdateNotifyChat = chkNotifyChat.IsChecked == true;
+                working.Language = getSelectedLangCode();
+                working.UpdateChannel = (rbChanDev.IsChecked == true) ? "dev" : "stable";
+                if (int.TryParse((txtMultiDefaultDelay.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int defDelay))
+                    working.MultiDefaultDelayMs = defDelay;
+                working.MultiDefaultSkipEmpty = chkMultiDefaultSkipEmpty.IsChecked == true;
+                SaveSettings(working);
             };
 
             // Save & Cancel
