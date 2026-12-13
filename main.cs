@@ -72,7 +72,9 @@ public class CPHInline
     private const string GitHubTokenFileName = "github_token.txt";
     private const string GitHubTokenEnvVar = "SBOT_MULTIRANK_GITHUB_TOKEN";
     private const string LogTag = "[Multirank]";
-    private const string GlobalPrefix = "MULTIRANK_";
+    private const string GlobalPrefix = "sbot_multirank_";
+    private const string LegacyGlobalPrefix = "MULTIRANK_";
+    private const string VarLeaderboardPrefix = GlobalPrefix + "leaderboard_";
 
     private const int UpdateCheckIntervalHours = 24;
     private const int ManualUpdateCooldownSeconds = 15;
@@ -425,6 +427,24 @@ public class CPHInline
         catch { }
     }
 
+    private string GetLegacyOrCurrentGlobal(string unifiedKey)
+    {
+        string v = GetGlobalStringRaw(unifiedKey);
+        if (!string.IsNullOrEmpty(v)) return v;
+        if (unifiedKey != null && unifiedKey.StartsWith(GlobalPrefix, StringComparison.Ordinal))
+            return GetGlobalStringRaw(LegacyGlobalPrefix + unifiedKey.Substring(GlobalPrefix.Length));
+        return "";
+    }
+
+    private string GetLegacyOrCurrentGlobalPreserveSpaces(string unifiedKey)
+    {
+        string v = GetGlobalStringPreserveSpaces(unifiedKey);
+        if (!string.IsNullOrEmpty(v)) return v;
+        if (unifiedKey != null && unifiedKey.StartsWith(GlobalPrefix, StringComparison.Ordinal))
+            return GetGlobalStringPreserveSpaces(LegacyGlobalPrefix + unifiedKey.Substring(GlobalPrefix.Length));
+        return "";
+    }
+
     private bool HasLegacySettings()
     {
         string[] legacyVars = new string[]
@@ -434,13 +454,13 @@ public class CPHInline
         };
         for (int i = 0; i < legacyVars.Length; i++)
         {
-            if (!string.IsNullOrEmpty(GetGlobalStringRaw(legacyVars[i])))
+            if (!string.IsNullOrEmpty(GetLegacyOrCurrentGlobal(legacyVars[i])))
                 return true;
         }
         for (int i = 0; i < CustomMessageKeys.Length; i++)
         {
             string key = CustomMessageKeys[i];
-            string val = GetGlobalStringPreserveSpaces(GlobalPrefix + key);
+            string val = GetLegacyOrCurrentGlobalPreserveSpaces(GlobalPrefix + key);
             if (!string.IsNullOrEmpty(val) && val != GetBuiltInMessage(key, "de") && val != GetBuiltInMessage(key, "en"))
                 return true;
         }
@@ -450,24 +470,24 @@ public class CPHInline
     private MultirankSettings ReadLegacySettings()
     {
         var s = new MultirankSettings();
-        string rawLang = GetGlobalStringRaw(VarLanguage);
+        string rawLang = GetLegacyOrCurrentGlobal(VarLanguage);
         if (!string.IsNullOrEmpty(rawLang)) s.Language = NormalizeLanguage(rawLang);
 
-        if (TryParseBool(GetGlobalStringRaw(VarDebug), out bool dbg)) s.Debug = dbg;
-        string botGrp = GetGlobalStringRaw(VarBotGroupName);
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarDebug), out bool dbg)) s.Debug = dbg;
+        string botGrp = GetLegacyOrCurrentGlobal(VarBotGroupName);
         if (!string.IsNullOrEmpty(botGrp)) s.BotGroupName = botGrp;
-        string bkpDir = GetGlobalStringRaw(VarBackupFolder);
+        string bkpDir = GetLegacyOrCurrentGlobal(VarBackupFolder);
         if (!string.IsNullOrEmpty(bkpDir)) s.BackupFolder = bkpDir;
-        if (TryParseBool(GetGlobalStringRaw(VarSendChatResponses), out bool sendChat)) s.SendChatResponses = sendChat;
-        if (TryParseBool(GetGlobalStringRaw(VarCheckForUpdates), out bool chkUpd)) s.CheckForUpdates = chkUpd;
-        if (TryParseBool(GetGlobalStringRaw(VarUpdateNotifyChat), out bool notifyChat)) s.UpdateNotifyChat = notifyChat;
-        string chan = GetGlobalStringRaw(VarUpdateChannel);
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarSendChatResponses), out bool sendChat)) s.SendChatResponses = sendChat;
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarCheckForUpdates), out bool chkUpd)) s.CheckForUpdates = chkUpd;
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarUpdateNotifyChat), out bool notifyChat)) s.UpdateNotifyChat = notifyChat;
+        string chan = GetLegacyOrCurrentGlobal(VarUpdateChannel);
         if (!string.IsNullOrEmpty(chan)) s.UpdateChannel = NormalizeUpdateChannel(chan);
 
         for (int i = 0; i < CustomMessageKeys.Length; i++)
         {
             string key = CustomMessageKeys[i];
-            string val = GetGlobalStringPreserveSpaces(GlobalPrefix + key);
+            string val = GetLegacyOrCurrentGlobalPreserveSpaces(GlobalPrefix + key);
             if (!string.IsNullOrEmpty(val))
                 s.CustomMessages[key] = val;
         }
@@ -1843,7 +1863,7 @@ public class CPHInline
         systemName = systemName.Trim();
         try
         {
-            string lbVarName = "leaderboard_" + systemName;
+            string lbVarName = VarLeaderboardPrefix + systemName;
             string varName = "watchtimePoints_" + systemName;
 
             lock (StateLock)
@@ -2109,7 +2129,9 @@ public class CPHInline
 
         try
         {
-            string rawLb = CPH.GetGlobalVar<string>("leaderboard_" + trimmed, true);
+            string rawLb = CPH.GetGlobalVar<string>(VarLeaderboardPrefix + trimmed, true);
+            if (string.IsNullOrWhiteSpace(rawLb))
+                rawLb = CPH.GetGlobalVar<string>("leaderboard_" + trimmed, true);
             if (!string.IsNullOrWhiteSpace(rawLb))
             {
                 List<LeaderboardEntry> lb = JsonConvert.DeserializeObject<List<LeaderboardEntry>>(rawLb);
@@ -3381,8 +3403,10 @@ public class CPHInline
 
     private List<LeaderboardEntry> LoadLeaderboardUnsafe(string systemName)
     {
-        string lbVarName = "leaderboard_" + systemName;
+        string lbVarName = VarLeaderboardPrefix + systemName;
         string json = CPH.GetGlobalVar<string>(lbVarName, true);
+        if (string.IsNullOrWhiteSpace(json))
+            json = CPH.GetGlobalVar<string>("leaderboard_" + systemName, true);
         if (string.IsNullOrEmpty(json))
             return new List<LeaderboardEntry>();
 
@@ -3447,7 +3471,7 @@ public class CPHInline
         if (lb.Count > MaxLeaderboardEntries)
             lb.RemoveRange(MaxLeaderboardEntries, lb.Count - MaxLeaderboardEntries);
 
-        string lbVarName = "leaderboard_" + systemName;
+        string lbVarName = VarLeaderboardPrefix + systemName;
         CPH.SetGlobalVar(lbVarName, JsonConvert.SerializeObject(lb), true);
     }
 
@@ -5877,7 +5901,7 @@ public class CPHInline
                             {
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
                                 string _uLocSha = "";
-                                try { _uLocSha = (CPH.GetGlobalVar<string>("MULTIRANK_installed_dev_sha", true) ?? "").Trim(); } catch { }
+                                try { _uLocSha = (CPH.GetGlobalVar<string>(GlobalPrefix + "installed_dev_sha", true) ?? "").Trim(); } catch { }
                                 string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
@@ -6889,7 +6913,7 @@ public class CPHInline
                 {
                     seenSys[sys] = true;
                     list.Add(new PluginVarDescriptor(sys, "Rank-Systeme & Leaderboards", "string", "[]", "Rang-Definitionen für System '" + sys + "' (JSON)"));
-                    list.Add(new PluginVarDescriptor("leaderboard_" + sys, "Rank-Systeme & Leaderboards", "string", "[]", "Leaderboard-Cache für System '" + sys + "' (JSON)"));
+                    list.Add(new PluginVarDescriptor(VarLeaderboardPrefix + sys, "Rank-Systeme & Leaderboards", "string", "[]", "Leaderboard-Cache für System '" + sys + "' (JSON)"));
                 }
             };
             string rawKnown = CPH.GetGlobalVar<string>(VarKnownSystems, true);
@@ -7526,7 +7550,7 @@ public class CPHInline
                     <TextBlock Text=""➕ Freie Global-Variable setzen"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
                     <Grid Margin=""0,0,0,6"">
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""82""/></Grid.ColumnDefinitions>
-                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. MULTIRANK_Custom)""/>
+                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. sbot_multirank_custom)""/>
                       <ComboBox x:Name=""CmbCustomVarType"" Grid.Column=""2""/>
                     </Grid>
                     <Grid>
