@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "repo": "sbot_multirank",
+  "owner": "neoshadow02",
+  "name": "MultiRank & Punkte-System",
+  "icon": "🏆",
+  "category": "Community & Games",
+  "description": "Mehrere unabhängige Rang- und Punktesysteme mit Leaderboards, Export/Import und MixItUp-Migration.",
+  "author": "neoshadow02",
+  "license": "MIT",
+  "version": "2.0.0-dev",
+  "visibility": "public",
+  "minStreamerBotVersion": "1.0.7",
+  "requires": {
+    "plugins": [],
+    "obs": false,
+    "ttsEngine": false,
+    "os": "windows"
+  },
+  "channels": {
+    "stable": "main",
+    "dev": "dev"
+  },
+  "packages": {
+    "import": "import.sb",
+    "update": "update.sb",
+    "sums": "SHA256SUMS"
+  },
+  "openGuiAction": "[Multirank] - Settings GUI - Open GUI",
+  "vars": {
+    "scriptVersion": "MULTIRANK_script_version",
+    "updateChannel": "MULTIRANK_updateChannel",
+    "installedDevSha": "MULTIRANK_installed_dev_sha",
+    "language": "MULTIRANK_multirankLanguage"
+  },
+  "hasOverlay": false,
+  "tags": [
+    "ranks",
+    "points",
+    "leaderboard"
+  ],
+  "streamerBotVersionRange": ">=1.0.7 <2.0.0"
+}
