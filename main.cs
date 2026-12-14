@@ -2908,9 +2908,13 @@ public class CPHInline
                 }
                 string shortSha = fullSha.Substring(0, 7).ToLowerInvariant();
                 string htmlUrl = ValidateReleaseUrl(obj["html_url"] != null ? obj["html_url"].ToString().Trim() : "");
-                string lastKnownSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
+                string installedDevSha = GetGlobalStringRaw(GlobalPrefix + "installed_dev_sha").ToLowerInvariant();
+                if (string.IsNullOrEmpty(installedDevSha))
+                    installedDevSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
+                if (installedDevSha.Length > 7)
+                    installedDevSha = installedDevSha.Substring(0, 7);
                 bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool updateAvail = !isDevBuild || (!string.IsNullOrEmpty(lastKnownSha) && !string.Equals(lastKnownSha, shortSha, StringComparison.OrdinalIgnoreCase));
+                bool updateAvail = !isDevBuild || string.IsNullOrEmpty(installedDevSha) || !string.Equals(installedDevSha, shortSha, StringComparison.OrdinalIgnoreCase);
 
                 res.Success = true;
                 res.UpdateAvailable = updateAvail;
@@ -5902,6 +5906,8 @@ public class CPHInline
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
                                 string _uLocSha = "";
                                 try { _uLocSha = (CPH.GetGlobalVar<string>(GlobalPrefix + "installed_dev_sha", true) ?? "").Trim(); } catch { }
+                                if (string.IsNullOrEmpty(_uLocSha))
+                                    _uLocSha = GetGlobalStringRaw(VarLastDevSha);
                                 string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
