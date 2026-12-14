@@ -103,6 +103,7 @@ public class CPHInline
     private const string VarUpdateChannel = GlobalPrefix + "updateChannel";
     private const string VarScriptVersion = GlobalPrefix + "script_version";
     private const string VarLatestVersion = GlobalPrefix + "latest_version";
+    private const string VarInstalledDevSha = GlobalPrefix + "installed_dev_sha";
     private const string VarLastDevSha = GlobalPrefix + "last_dev_sha";
     private const string VarUpdateAvailable = GlobalPrefix + "update_available";
     private const string VarLastUpdateCheckIso = GlobalPrefix + "last_update_check_iso";
@@ -2908,7 +2909,7 @@ public class CPHInline
                 }
                 string shortSha = fullSha.Substring(0, 7).ToLowerInvariant();
                 string htmlUrl = ValidateReleaseUrl(obj["html_url"] != null ? obj["html_url"].ToString().Trim() : "");
-                string installedDevSha = GetGlobalStringRaw(GlobalPrefix + "installed_dev_sha").ToLowerInvariant();
+                string installedDevSha = GetGlobalStringRaw(VarInstalledDevSha).ToLowerInvariant();
                 if (string.IsNullOrEmpty(installedDevSha))
                     installedDevSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
                 if (installedDevSha.Length > 7)
@@ -3063,7 +3064,11 @@ public class CPHInline
         File.WriteAllText(filePath, importContent, Encoding.ASCII);
 
         if (check.Channel == "dev" && check.DownloadRef.Length >= 7)
-            SetVar(VarLastDevSha, check.DownloadRef.Substring(0, 7).ToLowerInvariant());
+        {
+            string dlShort = check.DownloadRef.Substring(0, 7).ToLowerInvariant();
+            SetVar(VarInstalledDevSha, dlShort);
+            SetVar(VarLastDevSha, dlShort);
+        }
 
         bool copied = TryCopyToClipboard(importContent);
         CPH.LogInfo(LogTag + " Downloaded " + SanitizeLogText(check.LatestLabel) + " " + targetFileKind + ".sb to '" + SanitizeLogText(filePath) + "' (clipboard: " + copied + ").");
@@ -5904,8 +5909,7 @@ public class CPHInline
                             if (_uIsDev)
                             {
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
-                                string _uLocSha = "";
-                                try { _uLocSha = (CPH.GetGlobalVar<string>(GlobalPrefix + "installed_dev_sha", true) ?? "").Trim(); } catch { }
+                                string _uLocSha = GetGlobalStringRaw(VarInstalledDevSha);
                                 if (string.IsNullOrEmpty(_uLocSha))
                                     _uLocSha = GetGlobalStringRaw(VarLastDevSha);
                                 string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
