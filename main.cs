@@ -5912,7 +5912,7 @@ public class CPHInline
                                 string _uLocSha = GetGlobalStringRaw(VarInstalledDevSha);
                                 if (string.IsNullOrEmpty(_uLocSha))
                                     _uLocSha = GetGlobalStringRaw(VarLastDevSha);
-                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                _uLocSha = ResolveInstalledDevShaWithFolderFallback(_uLocSha); string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
                             }
@@ -8002,5 +8002,33 @@ public class CPHInline
     </Grid>
   </DockPanel>
 </Window>";
+
+    private string ResolveInstalledDevShaWithFolderFallback(string rawSha)
+    {
+        string s = (rawSha ?? "").Trim().ToLowerInvariant();
+        if (s.StartsWith("dev-", StringComparison.Ordinal)) s = s.Substring(4).Trim();
+        if (string.IsNullOrEmpty(s))
+        {
+            try
+            {
+                string updDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugins", GitHubRepoName, "updates");
+                if (Directory.Exists(updDir))
+                {
+                    string latestDir = null;
+                    DateTime latestWt = DateTime.MinValue;
+                    string[] dirs = Directory.GetDirectories(updDir, "dev-*");
+                    for (int di = 0; di < dirs.Length; di++)
+                    {
+                        DateTime wt = Directory.GetLastWriteTimeUtc(dirs[di]);
+                        if (wt > latestWt) { latestWt = wt; latestDir = Path.GetFileName(dirs[di]); }
+                    }
+                    if (!string.IsNullOrEmpty(latestDir) && latestDir.Length > 4)
+                        s = latestDir.Substring(4).Trim().ToLowerInvariant();
+                }
+            }
+            catch { }
+        }
+        return s.Length > 7 ? s.Substring(0, 7) : s;
+    }
 }
 
