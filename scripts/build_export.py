@@ -806,8 +806,6 @@ def build_all():
                 act_settings_gui,
                 act_live,
                 act_off,
-                cfg_action,
-                lang_action,
                 act_update_startup,
                 act_update_manual,
                 act_update_download,
