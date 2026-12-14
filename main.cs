@@ -72,13 +72,15 @@ public class CPHInline
     private const string GitHubTokenFileName = "github_token.txt";
     private const string GitHubTokenEnvVar = "SBOT_MULTIRANK_GITHUB_TOKEN";
     private const string LogTag = "[Multirank]";
-    private const string GlobalPrefix = "MULTIRANK_";
+    private const string GlobalPrefix = "sbot_multirank_";
+    private const string LegacyGlobalPrefix = "MULTIRANK_";
+    private const string VarLeaderboardPrefix = GlobalPrefix + "leaderboard_";
 
     private const int UpdateCheckIntervalHours = 24;
     private const int ManualUpdateCooldownSeconds = 15;
     private const int ResetConfirmTimeoutSeconds = 30;
-    private const int UpdateCheckTimeoutMs = 3000;
-    private const int UpdateDownloadTimeoutMs = 10000;
+    private const int UpdateCheckTimeoutMs = 8000;
+    private const int UpdateDownloadTimeoutMs = 15000;
     private const int MaxChatMessageLength = 490;
     private const int MaxLeaderboardEntries = 100;
     private const int MaxTopPlaces = 25;
@@ -101,6 +103,7 @@ public class CPHInline
     private const string VarUpdateChannel = GlobalPrefix + "updateChannel";
     private const string VarScriptVersion = GlobalPrefix + "script_version";
     private const string VarLatestVersion = GlobalPrefix + "latest_version";
+    private const string VarInstalledDevSha = GlobalPrefix + "installed_dev_sha";
     private const string VarLastDevSha = GlobalPrefix + "last_dev_sha";
     private const string VarUpdateAvailable = GlobalPrefix + "update_available";
     private const string VarLastUpdateCheckIso = GlobalPrefix + "last_update_check_iso";
@@ -425,6 +428,24 @@ public class CPHInline
         catch { }
     }
 
+    private string GetLegacyOrCurrentGlobal(string unifiedKey)
+    {
+        string v = GetGlobalStringRaw(unifiedKey);
+        if (!string.IsNullOrEmpty(v)) return v;
+        if (unifiedKey != null && unifiedKey.StartsWith(GlobalPrefix, StringComparison.Ordinal))
+            return GetGlobalStringRaw(LegacyGlobalPrefix + unifiedKey.Substring(GlobalPrefix.Length));
+        return "";
+    }
+
+    private string GetLegacyOrCurrentGlobalPreserveSpaces(string unifiedKey)
+    {
+        string v = GetGlobalStringPreserveSpaces(unifiedKey);
+        if (!string.IsNullOrEmpty(v)) return v;
+        if (unifiedKey != null && unifiedKey.StartsWith(GlobalPrefix, StringComparison.Ordinal))
+            return GetGlobalStringPreserveSpaces(LegacyGlobalPrefix + unifiedKey.Substring(GlobalPrefix.Length));
+        return "";
+    }
+
     private bool HasLegacySettings()
     {
         string[] legacyVars = new string[]
@@ -434,13 +455,13 @@ public class CPHInline
         };
         for (int i = 0; i < legacyVars.Length; i++)
         {
-            if (!string.IsNullOrEmpty(GetGlobalStringRaw(legacyVars[i])))
+            if (!string.IsNullOrEmpty(GetLegacyOrCurrentGlobal(legacyVars[i])))
                 return true;
         }
         for (int i = 0; i < CustomMessageKeys.Length; i++)
         {
             string key = CustomMessageKeys[i];
-            string val = GetGlobalStringPreserveSpaces(GlobalPrefix + key);
+            string val = GetLegacyOrCurrentGlobalPreserveSpaces(GlobalPrefix + key);
             if (!string.IsNullOrEmpty(val) && val != GetBuiltInMessage(key, "de") && val != GetBuiltInMessage(key, "en"))
                 return true;
         }
@@ -450,24 +471,24 @@ public class CPHInline
     private MultirankSettings ReadLegacySettings()
     {
         var s = new MultirankSettings();
-        string rawLang = GetGlobalStringRaw(VarLanguage);
+        string rawLang = GetLegacyOrCurrentGlobal(VarLanguage);
         if (!string.IsNullOrEmpty(rawLang)) s.Language = NormalizeLanguage(rawLang);
 
-        if (TryParseBool(GetGlobalStringRaw(VarDebug), out bool dbg)) s.Debug = dbg;
-        string botGrp = GetGlobalStringRaw(VarBotGroupName);
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarDebug), out bool dbg)) s.Debug = dbg;
+        string botGrp = GetLegacyOrCurrentGlobal(VarBotGroupName);
         if (!string.IsNullOrEmpty(botGrp)) s.BotGroupName = botGrp;
-        string bkpDir = GetGlobalStringRaw(VarBackupFolder);
+        string bkpDir = GetLegacyOrCurrentGlobal(VarBackupFolder);
         if (!string.IsNullOrEmpty(bkpDir)) s.BackupFolder = bkpDir;
-        if (TryParseBool(GetGlobalStringRaw(VarSendChatResponses), out bool sendChat)) s.SendChatResponses = sendChat;
-        if (TryParseBool(GetGlobalStringRaw(VarCheckForUpdates), out bool chkUpd)) s.CheckForUpdates = chkUpd;
-        if (TryParseBool(GetGlobalStringRaw(VarUpdateNotifyChat), out bool notifyChat)) s.UpdateNotifyChat = notifyChat;
-        string chan = GetGlobalStringRaw(VarUpdateChannel);
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarSendChatResponses), out bool sendChat)) s.SendChatResponses = sendChat;
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarCheckForUpdates), out bool chkUpd)) s.CheckForUpdates = chkUpd;
+        if (TryParseBool(GetLegacyOrCurrentGlobal(VarUpdateNotifyChat), out bool notifyChat)) s.UpdateNotifyChat = notifyChat;
+        string chan = GetLegacyOrCurrentGlobal(VarUpdateChannel);
         if (!string.IsNullOrEmpty(chan)) s.UpdateChannel = NormalizeUpdateChannel(chan);
 
         for (int i = 0; i < CustomMessageKeys.Length; i++)
         {
             string key = CustomMessageKeys[i];
-            string val = GetGlobalStringPreserveSpaces(GlobalPrefix + key);
+            string val = GetLegacyOrCurrentGlobalPreserveSpaces(GlobalPrefix + key);
             if (!string.IsNullOrEmpty(val))
                 s.CustomMessages[key] = val;
         }
@@ -1843,7 +1864,7 @@ public class CPHInline
         systemName = systemName.Trim();
         try
         {
-            string lbVarName = "leaderboard_" + systemName;
+            string lbVarName = VarLeaderboardPrefix + systemName;
             string varName = "watchtimePoints_" + systemName;
 
             lock (StateLock)
@@ -2109,7 +2130,9 @@ public class CPHInline
 
         try
         {
-            string rawLb = CPH.GetGlobalVar<string>("leaderboard_" + trimmed, true);
+            string rawLb = CPH.GetGlobalVar<string>(VarLeaderboardPrefix + trimmed, true);
+            if (string.IsNullOrWhiteSpace(rawLb))
+                rawLb = CPH.GetGlobalVar<string>("leaderboard_" + trimmed, true);
             if (!string.IsNullOrWhiteSpace(rawLb))
             {
                 List<LeaderboardEntry> lb = JsonConvert.DeserializeObject<List<LeaderboardEntry>>(rawLb);
@@ -2886,9 +2909,13 @@ public class CPHInline
                 }
                 string shortSha = fullSha.Substring(0, 7).ToLowerInvariant();
                 string htmlUrl = ValidateReleaseUrl(obj["html_url"] != null ? obj["html_url"].ToString().Trim() : "");
-                string lastKnownSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
+                string installedDevSha = GetGlobalStringRaw(VarInstalledDevSha).ToLowerInvariant();
+                if (string.IsNullOrEmpty(installedDevSha))
+                    installedDevSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
+                if (installedDevSha.Length > 7)
+                    installedDevSha = installedDevSha.Substring(0, 7);
                 bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool updateAvail = !isDevBuild || (!string.IsNullOrEmpty(lastKnownSha) && !string.Equals(lastKnownSha, shortSha, StringComparison.OrdinalIgnoreCase));
+                bool updateAvail = !isDevBuild || string.IsNullOrEmpty(installedDevSha) || !string.Equals(installedDevSha, shortSha, StringComparison.OrdinalIgnoreCase);
 
                 res.Success = true;
                 res.UpdateAvailable = updateAvail;
@@ -3037,7 +3064,11 @@ public class CPHInline
         File.WriteAllText(filePath, importContent, Encoding.ASCII);
 
         if (check.Channel == "dev" && check.DownloadRef.Length >= 7)
-            SetVar(VarLastDevSha, check.DownloadRef.Substring(0, 7).ToLowerInvariant());
+        {
+            string dlShort = check.DownloadRef.Substring(0, 7).ToLowerInvariant();
+            SetVar(VarInstalledDevSha, dlShort);
+            SetVar(VarLastDevSha, dlShort);
+        }
 
         bool copied = TryCopyToClipboard(importContent);
         CPH.LogInfo(LogTag + " Downloaded " + SanitizeLogText(check.LatestLabel) + " " + targetFileKind + ".sb to '" + SanitizeLogText(filePath) + "' (clipboard: " + copied + ").");
@@ -3381,8 +3412,10 @@ public class CPHInline
 
     private List<LeaderboardEntry> LoadLeaderboardUnsafe(string systemName)
     {
-        string lbVarName = "leaderboard_" + systemName;
+        string lbVarName = VarLeaderboardPrefix + systemName;
         string json = CPH.GetGlobalVar<string>(lbVarName, true);
+        if (string.IsNullOrWhiteSpace(json))
+            json = CPH.GetGlobalVar<string>("leaderboard_" + systemName, true);
         if (string.IsNullOrEmpty(json))
             return new List<LeaderboardEntry>();
 
@@ -3447,7 +3480,7 @@ public class CPHInline
         if (lb.Count > MaxLeaderboardEntries)
             lb.RemoveRange(MaxLeaderboardEntries, lb.Count - MaxLeaderboardEntries);
 
-        string lbVarName = "leaderboard_" + systemName;
+        string lbVarName = VarLeaderboardPrefix + systemName;
         CPH.SetGlobalVar(lbVarName, JsonConvert.SerializeObject(lb), true);
     }
 
@@ -5876,9 +5909,10 @@ public class CPHInline
                             if (_uIsDev)
                             {
                                 string _uRemSha = _uRemClean.StartsWith("dev-", StringComparison.OrdinalIgnoreCase) ? _uRemClean.Substring(4).Trim() : ((_uRemClean.LastIndexOf('(') >= 0 && _uRemClean.LastIndexOf(')') > _uRemClean.LastIndexOf('(') + 1) ? _uRemClean.Substring(_uRemClean.LastIndexOf('(') + 1, _uRemClean.LastIndexOf(')') - _uRemClean.LastIndexOf('(') - 1).Trim() : _uRemClean); if (_uRemSha.Length > 7) _uRemSha = _uRemSha.Substring(0, 7);
-                                string _uLocSha = "";
-                                try { _uLocSha = (CPH.GetGlobalVar<string>("MULTIRANK_installed_dev_sha", true) ?? "").Trim(); } catch { }
-                                string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
+                                string _uLocSha = GetGlobalStringRaw(VarInstalledDevSha);
+                                if (string.IsNullOrEmpty(_uLocSha))
+                                    _uLocSha = GetGlobalStringRaw(VarLastDevSha);
+                                _uLocSha = ResolveInstalledDevShaWithFolderFallback(_uLocSha); string _uLocShort = _uLocSha.Length >= 7 ? _uLocSha.Substring(0, 7).ToLowerInvariant() : (_uLocSha.Length > 0 ? _uLocSha.ToLowerInvariant() : "unbekannt");
                                 txtUpdBannerVer.Text = "v" + ScriptVersion + " • Commit " + _uLocShort + " (DEV)";
                                 txtUpdBannerRemote.Text = "Remote-Version: v" + ScriptVersion + " • Commit " + _uRemSha + " (DEV)";
                             }
@@ -6889,7 +6923,7 @@ public class CPHInline
                 {
                     seenSys[sys] = true;
                     list.Add(new PluginVarDescriptor(sys, "Rank-Systeme & Leaderboards", "string", "[]", "Rang-Definitionen für System '" + sys + "' (JSON)"));
-                    list.Add(new PluginVarDescriptor("leaderboard_" + sys, "Rank-Systeme & Leaderboards", "string", "[]", "Leaderboard-Cache für System '" + sys + "' (JSON)"));
+                    list.Add(new PluginVarDescriptor(VarLeaderboardPrefix + sys, "Rank-Systeme & Leaderboards", "string", "[]", "Leaderboard-Cache für System '" + sys + "' (JSON)"));
                 }
             };
             string rawKnown = CPH.GetGlobalVar<string>(VarKnownSystems, true);
@@ -7526,7 +7560,7 @@ public class CPHInline
                     <TextBlock Text=""➕ Freie Global-Variable setzen"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
                     <Grid Margin=""0,0,0,6"">
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""82""/></Grid.ColumnDefinitions>
-                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. MULTIRANK_Custom)""/>
+                      <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. sbot_multirank_custom)""/>
                       <ComboBox x:Name=""CmbCustomVarType"" Grid.Column=""2""/>
                     </Grid>
                     <Grid>
@@ -7968,5 +8002,33 @@ public class CPHInline
     </Grid>
   </DockPanel>
 </Window>";
+
+    private string ResolveInstalledDevShaWithFolderFallback(string rawSha)
+    {
+        string s = (rawSha ?? "").Trim().ToLowerInvariant();
+        if (s.StartsWith("dev-", StringComparison.Ordinal)) s = s.Substring(4).Trim();
+        if (string.IsNullOrEmpty(s))
+        {
+            try
+            {
+                string updDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "plugins", GitHubRepoName, "updates");
+                if (Directory.Exists(updDir))
+                {
+                    string latestDir = null;
+                    DateTime latestWt = DateTime.MinValue;
+                    string[] dirs = Directory.GetDirectories(updDir, "dev-*");
+                    for (int di = 0; di < dirs.Length; di++)
+                    {
+                        DateTime wt = Directory.GetLastWriteTimeUtc(dirs[di]);
+                        if (wt > latestWt) { latestWt = wt; latestDir = Path.GetFileName(dirs[di]); }
+                    }
+                    if (!string.IsNullOrEmpty(latestDir) && latestDir.Length > 4)
+                        s = latestDir.Substring(4).Trim().ToLowerInvariant();
+                }
+            }
+            catch { }
+        }
+        return s.Length > 7 ? s.Substring(0, 7) : s;
+    }
 }
 
