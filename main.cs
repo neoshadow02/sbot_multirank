@@ -2914,8 +2914,7 @@ public class CPHInline
                     installedDevSha = GetGlobalStringRaw(VarLastDevSha).ToLowerInvariant();
                 if (installedDevSha.Length > 7)
                     installedDevSha = installedDevSha.Substring(0, 7);
-                bool isDevBuild = ScriptVersion.IndexOf("-dev", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool updateAvail = !isDevBuild || string.IsNullOrEmpty(installedDevSha) || !string.Equals(installedDevSha, shortSha, StringComparison.OrdinalIgnoreCase);
+                bool updateAvail = string.IsNullOrEmpty(installedDevSha) || !installedDevSha.StartsWith(shortSha, StringComparison.OrdinalIgnoreCase);
 
                 res.Success = true;
                 res.UpdateAvailable = updateAvail;
