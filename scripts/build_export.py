@@ -549,8 +549,6 @@ def build_all():
         "[Multirank] - Core - Startup Update Check",
         "[sbot_multirank] Multirank - Core",
         [
-            sa_run_action("upd:start:cfg", cfg_id, 0),
-            sa_run_action("upd:start:lang", lang_id, 1),
             sa_exec_method("upd:start:exec", "CheckForUpdate", 2),
         ],
         triggers=[trig_simple("upd:start:trig", 706)],
@@ -560,8 +558,6 @@ def build_all():
         "[Multirank] - Core - Update Check (!multirankUpdate)",
         "[sbot_multirank] Multirank - Core",
         [
-            sa_run_action("upd:man:cfg", cfg_id, 0),
-            sa_run_action("upd:man:lang", lang_id, 1),
             sa_exec_method("upd:man:exec", "CheckUpdateManual", 2),
         ],
         triggers=[trig_cmd("upd:man:trig", cmd_update_id)],
@@ -571,8 +567,6 @@ def build_all():
         "[Multirank] - Core - Update Download (!multirankGetUpdate)",
         "[sbot_multirank] Multirank - Core",
         [
-            sa_run_action("upd:dl:cfg", cfg_id, 0),
-            sa_run_action("upd:dl:lang", lang_id, 1),
             sa_exec_method("upd:dl:exec", "DownloadUpdate", 2),
         ],
         triggers=[trig_cmd("upd:dl:trig", cmd_getupdate_id)],
@@ -590,8 +584,6 @@ def build_all():
         "[Multirank] - Giveaway - Command User Rank",
         grp_gw,
         [
-            sa_run_action("gw:rank:cfg", cfg_id, 0),
-            sa_run_action("gw:rank:lang", lang_id, 1),
             sa_group("gw:rank:grp", "Set Rank System Name", 2, [
                 sa_set_arg("gw:rank:sys", "rankSystemName", "Giveaway", 0),
             ], "#B31DA2FF"),
@@ -604,8 +596,6 @@ def build_all():
         "[Multirank] - Giveaway - Command Leaderboard",
         grp_gw,
         [
-            sa_run_action("gw:lb:cfg", cfg_id, 0),
-            sa_run_action("gw:lb:lang", lang_id, 1),
             sa_group("gw:lb:grp", "Leaderboard Settings", 2, [
                 sa_set_arg("gw:lb:sys", "rankSystemName", "Giveaway", 0),
                 sa_set_arg("gw:lb:top", "topPlaces", 10, 1),
@@ -619,8 +609,6 @@ def build_all():
         "[Multirank] - Giveaway - Command Set Points",
         grp_gw,
         [
-            sa_run_action("gw:set:cfg", cfg_id, 0),
-            sa_run_action("gw:set:lang", lang_id, 1),
             sa_group("gw:set:grp", "Set Points Arguments", 2, [
                 sa_set_arg("gw:set:sys", "rankSystemName", "Giveaway", 0),
                 sa_set_arg("gw:set:user", "targetUser", "%input0%", 1),
@@ -648,7 +636,6 @@ def build_all():
         "[Multirank] - Giveaway - Admin Export Points",
         grp_gw,
         [
-            sa_run_action("gw:exp:cfg", cfg_id, 0),
             sa_group("gw:exp:grp", "Export Settings", 1, [
                 sa_set_arg("gw:exp:sys", "rankSystemName", "Giveaway", 0),
                 sa_set_arg("gw:exp:path", "exportPath", r"plugins\sbot_multirank\data\backups", 1),
@@ -661,7 +648,6 @@ def build_all():
         "[Multirank] - Giveaway - Admin Import Points",
         grp_gw,
         [
-            sa_run_action("gw:imp:cfg", cfg_id, 0),
             sa_group("gw:imp:grp", "Import Settings", 1, [
                 sa_set_arg("gw:imp:sys", "rankSystemName", "Giveaway", 0),
                 sa_set_arg("gw:imp:path", "filePath", r"plugins\sbot_multirank\data\backups\Giveaway.txt", 1),
@@ -674,7 +660,6 @@ def build_all():
         "[Multirank] - Giveaway - Admin Rebuild Leaderboard",
         grp_gw,
         [
-            sa_run_action("gw:reb:cfg", cfg_id, 0),
             sa_group("gw:reb:grp", "Rebuild Settings (leave filePath empty to rebuild from Streamer.bot DB)", 1, [
                 sa_set_arg("gw:reb:sys", "rankSystemName", "Giveaway", 0),
                 sa_set_arg("gw:reb:path", "filePath", "", 1),
@@ -692,8 +677,6 @@ def build_all():
         "[Multirank] - Zelda - Command User Rank",
         grp_zelda,
         [
-            sa_run_action("z:rank:cfg", cfg_id, 0),
-            sa_run_action("z:rank:lang", lang_id, 1),
             sa_group("z:rank:grp", "Set Rank System Name", 2, [
                 sa_set_arg("z:rank:sys", "rankSystemName", "Zelda", 0),
             ], "#B31DA2FF"),
@@ -706,8 +689,6 @@ def build_all():
         "[Multirank] - Zelda - Command Leaderboard",
         grp_zelda,
         [
-            sa_run_action("z:lb:cfg", cfg_id, 0),
-            sa_run_action("z:lb:lang", lang_id, 1),
             sa_group("z:lb:grp", "Leaderboard Settings", 2, [
                 sa_set_arg("z:lb:sys", "rankSystemName", "Zelda", 0),
                 sa_set_arg("z:lb:top", "topPlaces", 10, 1),
@@ -721,7 +702,6 @@ def build_all():
         "[Multirank] - Zelda - Admin Export Points",
         grp_zelda,
         [
-            sa_run_action("z:exp:cfg", cfg_id, 0),
             sa_group("z:exp:grp", "Export Settings", 1, [
                 sa_set_arg("z:exp:sys", "rankSystemName", "Zelda", 0),
                 sa_set_arg("z:exp:path", "exportPath", r"plugins\sbot_multirank\data\backups", 1),
@@ -734,7 +714,6 @@ def build_all():
         "[Multirank] - Zelda - Admin Import MixItUp",
         grp_zelda,
         [
-            sa_run_action("z:imp:cfg", cfg_id, 0),
             sa_group("z:imp:grp", "Import MixItUp Settings", 1, [
                 sa_set_arg("z:imp:sys", "rankSystemName", "Zelda", 0),
                 sa_set_arg("z:imp:path", "filePath", r"plugins\sbot_multirank\data\backups\Zelda_mixitup.txt", 1),
@@ -747,7 +726,6 @@ def build_all():
         "[Multirank] - Zelda - Admin Rebuild Leaderboard",
         grp_zelda,
         [
-            sa_run_action("z:reb:cfg", cfg_id, 0),
             sa_group("z:reb:grp", "Rebuild Settings (leave filePath empty to rebuild from Streamer.bot DB)", 1, [
                 sa_set_arg("z:reb:sys", "rankSystemName", "Zelda", 0),
                 sa_set_arg("z:reb:path", "filePath", "", 1),
@@ -766,8 +744,6 @@ def build_all():
         "[Multirank] - Multi-System - Command Multi Leaderboard (Zelda + Giveaway)",
         grp_multi,
         [
-            sa_run_action("multi:lb:cfg", cfg_id, 0),
-            sa_run_action("multi:lb:lang", lang_id, 1),
             sa_group("multi:lb:grp", "Multi-Leaderboard Settings (configured via Settings GUI Tab 2)", 2, [
                 sa_set_arg("multi:lb:preset", "multiPreset", "default", 0),
             ], "#B31DA2FF"),
@@ -780,8 +756,6 @@ def build_all():
         "[Multirank] - Multi-System - Command Multi User Rank (Zelda + Giveaway)",
         grp_multi,
         [
-            sa_run_action("multi:rank:cfg", cfg_id, 0),
-            sa_run_action("multi:rank:lang", lang_id, 1),
             sa_group("multi:rank:grp", "Multi-Rank Settings (configured via Settings GUI Tab 2)", 2, [
                 sa_set_arg("multi:rank:preset", "multiPreset", "default", 0),
             ], "#B31DA2FF"),
@@ -797,8 +771,6 @@ def build_all():
         "[Multirank] - Core - Command Reset System (!resetRank)",
         "[sbot_multirank] Multirank - Core",
         [
-            sa_run_action("resetcmd:cfg", cfg_id, 0),
-            sa_run_action("resetcmd:lang", lang_id, 1),
             sa_exec_method("resetcmd:exec", "RequestResetSystem", 2),
         ],
         triggers=[trig_cmd("resetcmd:trig", cmd_reset_rank_id)],
