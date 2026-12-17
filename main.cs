@@ -367,7 +367,7 @@ public class CPHInline
             s.CustomMessages = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
-    private void SaveSettings(MultirankSettings s)
+    private void SaveSettingsWithBackup(MultirankSettings s)
     {
         lock (SettingsLock)
         {
@@ -5128,7 +5128,7 @@ public class CPHInline
 
             Action onChangelogTabSelected = null;
 
-            Action<int> selectTab = delegate(int idx)
+            Action<int> selectTab = delegate (int idx)
             {
                 for (int i = 0; i < tabPanels.Length; i++)
                 {
@@ -5201,7 +5201,7 @@ public class CPHInline
                     "Beispiel-Variablen:  %leaderboardOutput_" + firstSuffix + "%  |  %currentRank_" + firstSuffix + "%";
             };
 
-            Action<int> refreshMultiPresetList = delegate(int selectIndex)
+            Action<int> refreshMultiPresetList = delegate (int selectIndex)
             {
                 suppressMultiChange = true;
                 lstMultiPresets.Items.Clear();
@@ -5347,7 +5347,7 @@ public class CPHInline
                 (UIElement)win.FindName("Tab2SubPanel1")
             };
 
-            Action<int> selectTab2Sub = delegate(int subIdx)
+            Action<int> selectTab2Sub = delegate (int subIdx)
             {
                 for (int i = 0; i < tab2SubPanels.Length; i++)
                 {
@@ -5399,7 +5399,7 @@ public class CPHInline
             bool suppressRankSysEvents = false;
             bool autoFillRankCmds = false;
 
-            Func<string, string> makeCmdSlug = delegate(string rawName)
+            Func<string, string> makeCmdSlug = delegate (string rawName)
             {
                 var sbSlug = new StringBuilder();
                 string s = (rawName ?? "").Trim();
@@ -5412,7 +5412,7 @@ public class CPHInline
                 return sbSlug.Length > 0 ? sbSlug.ToString() : "rank";
             };
 
-            Action<string> fillDefaultRankCommands = delegate(string sysName)
+            Action<string> fillDefaultRankCommands = delegate (string sysName)
             {
                 string slug = makeCmdSlug(sysName);
                 string capSlug = slug.Length > 0 ? char.ToUpperInvariant(slug[0]) + slug.Substring(1) : "Rank";
@@ -5424,7 +5424,7 @@ public class CPHInline
                 suppressRankSysEvents = false;
             };
 
-            Action<string> loadRankSystemIntoEditor = delegate(string sysName)
+            Action<string> loadRankSystemIntoEditor = delegate (string sysName)
             {
                 suppressRankSysEvents = true;
                 autoFillRankCmds = false;
@@ -5443,7 +5443,7 @@ public class CPHInline
                 fillDefaultRankCommands(sysName);
             };
 
-            Action<string> refreshRankSystemsList = delegate(string selectName)
+            Action<string> refreshRankSystemsList = delegate (string selectName)
             {
                 suppressRankSysEvents = true;
                 discoveredRankSystems = GetKnownSystems(working);
@@ -5816,7 +5816,7 @@ public class CPHInline
                 txtUpdBannerVer.Text = "v" + ScriptVersion + (isDev ? " (DEV)" : " (STABLE)");
             };
 
-            Action<string> styleUpdateBanner = delegate(string state)
+            Action<string> styleUpdateBanner = delegate (string state)
             {
                 if (state == "ok")
                 {
@@ -5846,7 +5846,7 @@ public class CPHInline
 
             int updateCheckSeq = 0;
 
-            Action<string, bool> runAsyncUpdateCheck = delegate(string selChan, bool showFooterStatus)
+            Action<string, bool> runAsyncUpdateCheck = delegate (string selChan, bool showFooterStatus)
             {
                 string normChan = string.Equals(selChan, "dev", StringComparison.OrdinalIgnoreCase) ? "dev" : "stable";
                 int mySeq = ++updateCheckSeq;
@@ -6185,7 +6185,7 @@ public class CPHInline
                     return;
                 }
                 MultirankSettings migrated = ReadLegacySettings();
-                SaveSettings(migrated);
+                SaveSettingsWithBackup(migrated);
                 working = migrated;
                 chkSendChat.IsChecked = working.SendChatResponses;
                 txtBotGroup.Text = working.BotGroupName ?? "";
@@ -6439,7 +6439,7 @@ public class CPHInline
             var changelogCache = new Dictionary<string, List<ChangelogEntry>>(StringComparer.OrdinalIgnoreCase);
             bool clLoadedOnce = false;
 
-            Action<string, List<ChangelogEntry>, string> renderChangelog = delegate(string mode, List<ChangelogEntry> entries, string err)
+            Action<string, List<ChangelogEntry>, string> renderChangelog = delegate (string mode, List<ChangelogEntry> entries, string err)
             {
                 pnlChangelogList.Children.Clear();
                 string srcLabel = mode == "releases" ? "GitHub Releases" : "GitHub Dev-Commits";
@@ -6518,7 +6518,7 @@ public class CPHInline
                 }
             };
 
-            Action<string, bool> loadChangelogAsync = delegate(string mode, bool forceReload)
+            Action<string, bool> loadChangelogAsync = delegate (string mode, bool forceReload)
             {
                 activeClMode = mode;
                 btnClDev.BorderBrush = (mode == "dev") ? BrushFromHex("#9146FF") : BrushFromHex("#3A3A4C");
@@ -6580,7 +6580,7 @@ public class CPHInline
                 if (int.TryParse((txtMultiDefaultDelay.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int defDelay))
                     working.MultiDefaultDelayMs = defDelay;
                 working.MultiDefaultSkipEmpty = chkMultiDefaultSkipEmpty.IsChecked == true;
-                SaveSettings(working);
+                SaveSettingsWithBackup(working);
             };
 
             // Save & Cancel
@@ -6600,7 +6600,7 @@ public class CPHInline
                 working.MultiDefaultSkipEmpty = chkMultiDefaultSkipEmpty.IsChecked == true;
 
                 int prevMultiIdx = lstMultiPresets.SelectedIndex;
-                SaveSettings(working);
+                SaveSettingsWithBackup(working);
                 txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
                 refreshMultiPresetList(prevMultiIdx);
                 loadSelectedMultiPreset();
@@ -6676,7 +6676,7 @@ public class CPHInline
             bool pluginVarBoolDraft = false;
             bool suppressPluginVarCatChange = false;
 
-            Func<byte, byte, byte, SolidColorBrush> tab1Brush = delegate(byte r, byte g, byte b)
+            Func<byte, byte, byte, SolidColorBrush> tab1Brush = delegate (byte r, byte g, byte b)
             {
                 return new SolidColorBrush(Color.FromRgb(r, g, b));
             };
@@ -6707,7 +6707,7 @@ public class CPHInline
             };
             rebuildPluginVarCategories();
 
-            Action<bool> updatePluginVarBoolDraftUi = delegate(bool val)
+            Action<bool> updatePluginVarBoolDraftUi = delegate (bool val)
             {
                 pluginVarBoolDraft = val;
                 btnVarBoolTrue.Opacity = val ? 1.0 : 0.45;
@@ -6732,7 +6732,7 @@ public class CPHInline
                 else txtVarStrVal.Text = curVal;
             };
 
-            Action<bool> refreshPluginVarsList = delegate(bool reloadDescriptors)
+            Action<bool> refreshPluginVarsList = delegate (bool reloadDescriptors)
             {
                 if (reloadDescriptors)
                 {
@@ -6767,7 +6767,7 @@ public class CPHInline
                 loadSelectedPluginVarIntoEditor();
             };
 
-            Action<int> selectTab1Sub = delegate(int idx)
+            Action<int> selectTab1Sub = delegate (int idx)
             {
                 for (int i = 0; i < tab1SubPanels.Length; i++)
                 {
@@ -6788,7 +6788,7 @@ public class CPHInline
             btnVarReload.Click += delegate { refreshPluginVarsList(true); txtFooterStatus.Text = "🔄 Alle Live-Variablen frisch aus Streamer.bot geladen."; };
             listPluginVars.SelectionChanged += delegate { loadSelectedPluginVarIntoEditor(); };
 
-            Action<long> stepPluginVarNum = delegate(long delta)
+            Action<long> stepPluginVarNum = delegate (long delta)
             {
                 long cur;
                 long.TryParse((txtVarIntVal.Text ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out cur);
@@ -6915,7 +6915,7 @@ public class CPHInline
         try
         {
             var seenSys = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            Action<string> addSys = delegate(string rawName)
+            Action<string> addSys = delegate (string rawName)
             {
                 string sys = (rawName ?? "").Trim();
                 if (!string.IsNullOrEmpty(sys) && !seenSys.ContainsKey(sys))
@@ -7409,8 +7409,8 @@ public class CPHInline
         </Grid.ColumnDefinitions>
         <TextBlock x:Name=""TxtFooterStatus"" Text=""Bereit."" Foreground=""#9A9AB0"" VerticalAlignment=""Center"" FontSize=""12""/>
         <StackPanel Grid.Column=""1"" Orientation=""Horizontal"">
-          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,10,0""/>
-          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}""/>
+          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" MinWidth=""125""/>
+          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
         </StackPanel>
       </Grid>
     </Border>

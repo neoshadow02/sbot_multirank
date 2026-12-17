@@ -20,7 +20,7 @@ MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
 
-VERSION = "2.0.0-dev"
+VERSION = "2.0.1"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
 NS_UUID = uuid.UUID("7d7730ce-ff4c-44d0-80a4-ae9015357e59")
 
