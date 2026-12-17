@@ -1,6 +1,6 @@
 // =============================================================================
 // Streamer.bot Multirank System (sbot_multirank)
-// Version: 2.0.0-dev
+// Version: 2.0.2
 // Author:  NEoShadow02
 // Repo:    https://github.com/neoshadow02/sbot_multirank
 //
@@ -44,7 +44,7 @@ public class CPHInline
     // =========================================================================
     // CONSTANTS & CONFIGURATION KEYS
     // =========================================================================
-    private const string ScriptVersion = "2.0.1";
+    private const string ScriptVersion = "2.0.2";
     private const string GitHubRepoOwner = "neoshadow02";
     private const string GitHubRepoName = "sbot_multirank";
     private const string GitHubRepoUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName;
@@ -405,8 +405,9 @@ public class CPHInline
         string json = JsonConvert.SerializeObject(s, Formatting.Indented);
         File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
         if (File.Exists(path))
-            File.Delete(path);
-        File.Move(tmpPath, path);
+            File.Replace(tmpPath, path, null);
+        else
+            File.Move(tmpPath, path);
 
         CachedSettings = s;
         CachedSettingsMtimeUtc = File.GetLastWriteTimeUtc(path);
@@ -514,6 +515,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -525,7 +530,9 @@ public class CPHInline
             string systemName = GetSystemName();
 
             List<RankData> rankList = new List<RankData>();
-            for (int i = 1; i <= MaxRankDefinitions; i++)
+            int configuredCount = GetArgInt("rankCount", 0);
+            int maxRanks = (configuredCount > 0 && configuredCount <= MaxRankDefinitions) ? configuredCount : MaxRankDefinitions;
+            for (int i = 1; i <= maxRanks; i++)
             {
                 string nameKey = "rank_" + i + "_name";
                 string pointsKey = "rank_" + i + "_points";
@@ -936,7 +943,7 @@ public class CPHInline
                     botGroupName = "Bots";
             }
 
-            Dictionary<string, bool> ignoredUsers = LoadIgnoredUsers(botGroupName);
+            Dictionary<string, bool> ignoredUsers = LoadIgnoredUsersCached(botGroupName);
 
             object rawUsersObj;
             if (!TryGetRawArg("users", out rawUsersObj) || rawUsersObj == null)
@@ -955,6 +962,7 @@ public class CPHInline
             lock (StateLock)
             {
                 List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+                var lbIndex = BuildLeaderboardIndex(lb);
 
                 foreach (object item in rawUsers)
                 {
@@ -979,7 +987,7 @@ public class CPHInline
                     else
                         CPH.SetTwitchUserVar(userName, varName, newPoints, true);
 
-                    UpsertLeaderboardEntryInMemory(lb, userName, newPoints, userId);
+                    UpsertLeaderboardEntryInMemory(lb, userName, newPoints, userId, lbIndex);
                     addedCount++;
                 }
 
@@ -1122,6 +1130,14 @@ public class CPHInline
 
             // 1. Ziel-User bestimmen (Variante B: Chat-Command verlangt expliziten User;
             //    Redeem / Run Action nutzt targetUser oder Fallback auf Ausloeser)
+            // input0/input1 sind Zuschauertext (z. B. Kanalpunkte):
+            //   - Mods/Broadcaster duerfen input0 (Ziel-User) und input1 (Punkte) nutzen.
+            //   - allowViewerInput=true gibt fuer normale Viewer ausschliesslich input0 (Ziel-User) frei;
+            //     input1 (Punkte) bleibt fuer Viewer gesperrt (Punkte kommen sicher aus pointsToAdd).
+            bool isAdminCaller = HasAdminPermission(out _);
+            bool trustInputTarget = isAdminCaller || GetArgBool("allowViewerInput", false);
+            bool trustInputPoints = isAdminCaller;
+
             string targetUser = "";
             string rawTargetArg = GetArgString("targetUser");
             if (!string.IsNullOrEmpty(rawTargetArg) && !IsUnexpandedPlaceholder(rawTargetArg))
@@ -1129,7 +1145,7 @@ public class CPHInline
 
             if (string.IsNullOrEmpty(targetUser))
             {
-                string rawInput0 = GetArgString("input0");
+                string rawInput0 = trustInputTarget ? GetArgString("input0") : "";
                 if (!string.IsNullOrEmpty(rawInput0) && !IsUnexpandedPlaceholder(rawInput0))
                     targetUser = rawInput0.TrimStart('@').Trim();
             }
@@ -1186,7 +1202,7 @@ public class CPHInline
             }
             else
             {
-                string rawInput1 = GetArgString("input1");
+                string rawInput1 = trustInputPoints ? GetArgString("input1") : "";
                 if (!string.IsNullOrEmpty(rawInput1) && !IsUnexpandedPlaceholder(rawInput1))
                 {
                     if (!TryParseInt(rawInput1, out delta) || delta == 0)
@@ -1298,6 +1314,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1312,12 +1332,14 @@ public class CPHInline
             }
 
             string varName = "watchtimePoints_" + systemName;
+            string importMode = NormalizeImportMode(GetArgString("importMode"));
             string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
             int importedCount = 0;
 
             lock (StateLock)
             {
                 List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+                var lbIndex = BuildLeaderboardIndex(lb);
 
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -1335,11 +1357,10 @@ public class CPHInline
                         if (string.IsNullOrEmpty(username)) continue;
 
                         int currentPoints = GetUserPointsSafe(username, varName);
-                        long sum = (long)currentPoints + importedPoints;
-                        int newPoints = sum > int.MaxValue ? int.MaxValue : (int)sum;
+                        int newPoints = ComputeImportedPoints(currentPoints, importedPoints, importMode);
 
                         CPH.SetTwitchUserVar(username, varName, newPoints, true);
-                        UpsertLeaderboardEntryInMemory(lb, username, newPoints, userId);
+                        UpsertLeaderboardEntryInMemory(lb, username, newPoints, userId, lbIndex);
                         importedCount++;
                     }
                 }
@@ -1347,7 +1368,7 @@ public class CPHInline
                 SaveLeaderboardUnsafe(systemName, lb);
             }
 
-            CPH.LogInfo(LogTag + " Imported " + importedCount + " user(s) into '" + SanitizeLogText(systemName) + "' from '" + SanitizeLogText(filePath) + "'.");
+            CPH.LogInfo(LogTag + " Imported " + importedCount + " user(s) into '" + SanitizeLogText(systemName) + "' (mode: " + importMode + ") from '" + SanitizeLogText(filePath) + "'.");
             CPH.SetArgument("importedCount", importedCount);
             return true;
         }
@@ -1370,6 +1391,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1384,12 +1409,14 @@ public class CPHInline
             }
 
             string varName = "watchtimePoints_" + systemName;
+            string importMode = NormalizeImportMode(GetArgString("importMode"));
             string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
             int importedCount = 0;
 
             lock (StateLock)
             {
                 List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+                var lbIndex = BuildLeaderboardIndex(lb);
 
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -1408,11 +1435,10 @@ public class CPHInline
                         if (string.IsNullOrEmpty(username)) continue;
 
                         int currentPoints = GetUserPointsSafe(username, varName);
-                        long sum = (long)currentPoints + importedPoints;
-                        int newPoints = sum > int.MaxValue ? int.MaxValue : (int)sum;
+                        int newPoints = ComputeImportedPoints(currentPoints, importedPoints, importMode);
 
                         CPH.SetTwitchUserVar(username, varName, newPoints, true);
-                        UpsertLeaderboardEntryInMemory(lb, username, newPoints, userId);
+                        UpsertLeaderboardEntryInMemory(lb, username, newPoints, userId, lbIndex);
                         importedCount++;
                     }
                 }
@@ -1420,7 +1446,7 @@ public class CPHInline
                 SaveLeaderboardUnsafe(systemName, lb);
             }
 
-            CPH.LogInfo(LogTag + " MixItUp import: " + importedCount + " user(s) into '" + SanitizeLogText(systemName) + "' from '" + SanitizeLogText(filePath) + "'.");
+            CPH.LogInfo(LogTag + " MixItUp import: " + importedCount + " user(s) into '" + SanitizeLogText(systemName) + "' (mode: " + importMode + ") from '" + SanitizeLogText(filePath) + "'.");
             CPH.SetArgument("importedCount", importedCount);
             return true;
         }
@@ -1446,6 +1472,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1453,7 +1483,13 @@ public class CPHInline
 
             string systemName = GetSystemName();
             string rawPath = GetArgString("filePath");
-            string filePath = !string.IsNullOrEmpty(rawPath) ? ResolveInputFilePath(rawPath, systemName + ".txt") : "";
+            string filePath = "";
+            if (!string.IsNullOrEmpty(rawPath))
+            {
+                filePath = ResolveInputFilePath(rawPath, systemName + ".txt");
+                if (string.IsNullOrEmpty(filePath))
+                    return false;
+            }
 
             if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
             {
@@ -1463,6 +1499,7 @@ public class CPHInline
                 lock (StateLock)
                 {
                     List<LeaderboardEntry> lb = new List<LeaderboardEntry>();
+                    var lbIndex = BuildLeaderboardIndex(lb);
 
                     for (int i = 0; i < lines.Length; i++)
                     {
@@ -1499,7 +1536,7 @@ public class CPHInline
 
                         if (!string.IsNullOrEmpty(username) && pts > 0)
                         {
-                            UpsertLeaderboardEntryInMemory(lb, username, pts, userId);
+                            UpsertLeaderboardEntryInMemory(lb, username, pts, userId, lbIndex);
                             count++;
                         }
                     }
@@ -1530,6 +1567,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1543,6 +1584,7 @@ public class CPHInline
             lock (StateLock)
             {
                 List<LeaderboardEntry> lb = new List<LeaderboardEntry>();
+                var lbIndex = BuildLeaderboardIndex(lb);
                 if (userVarList != null)
                 {
                     for (int i = 0; i < userVarList.Count; i++)
@@ -1551,7 +1593,7 @@ public class CPHInline
                         if (uv == null || string.IsNullOrEmpty(uv.UserName) || uv.Value <= 0)
                             continue;
 
-                        UpsertLeaderboardEntryInMemory(lb, uv.UserName, uv.Value, uv.UserId);
+                        UpsertLeaderboardEntryInMemory(lb, uv.UserName, uv.Value, uv.UserId, lbIndex);
                         count++;
                     }
                 }
@@ -1581,6 +1623,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1589,6 +1635,8 @@ public class CPHInline
             string systemName = GetSystemName();
             EnsurePluginDirectoryAndReadmeLink();
             string exportDir = ResolveExportDirectory(GetArgString("exportPath"));
+            if (string.IsNullOrEmpty(exportDir))
+                return false;
             Directory.CreateDirectory(exportDir);
 
             string varName = "watchtimePoints_" + systemName;
@@ -1663,6 +1711,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1717,6 +1769,10 @@ public class CPHInline
 
             if (!HasBroadcasterPermission(out string callerName))
             {
+                CPH.LogWarn(LogTag + " Broadcaster permission denied (triggerName='" + SanitizeLogText(GetArgString("triggerName")) +
+                    "', triggerCategory='" + SanitizeLogText(GetArgString("triggerCategory")) +
+                    "', eventSource='" + SanitizeLogText(GetArgString("eventSource")) +
+                    "', commandSource='" + SanitizeLogText(GetArgString("commandSource")) + "').");
                 if (ShouldSendChatResponses())
                     SafeSendMessage(Msg("mrMsgPermissionDenied", lang).Replace("%user%", SanitizeUserName(callerName)));
                 return true;
@@ -1993,6 +2049,104 @@ public class CPHInline
         catch { }
     }
 
+    private void UnregisterKnownSystemUnsafe(string systemName)
+    {
+        if (string.IsNullOrWhiteSpace(systemName))
+            return;
+        string trimmed = systemName.Trim();
+        try
+        {
+            string raw = CPH.GetGlobalVar<string>(VarKnownSystems, true);
+            if (string.IsNullOrEmpty(raw))
+                return;
+            List<string> list = JsonConvert.DeserializeObject<List<string>>(raw);
+            if (list == null)
+                return;
+
+            bool changed = false;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(list[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    list.RemoveAt(i);
+                    changed = true;
+                }
+            }
+            if (changed)
+                CPH.SetGlobalVar(VarKnownSystems, JsonConvert.SerializeObject(list), true);
+        }
+        catch { }
+    }
+
+    private bool DeleteRankSystem(string systemName, bool deleteUserPoints, out int clearedUsers, out string errorMessage)
+    {
+        clearedUsers = 0;
+        errorMessage = "";
+        if (string.IsNullOrWhiteSpace(systemName))
+        {
+            errorMessage = "Ungültiger Rangsystem-Name.";
+            return false;
+        }
+
+        systemName = systemName.Trim();
+        try
+        {
+            string lbVarName = VarLeaderboardPrefix + systemName;
+            string varName = "watchtimePoints_" + systemName;
+
+            lock (StateLock)
+            {
+                if (deleteUserPoints)
+                {
+                    Dictionary<string, bool> usersToClear = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    var userVarList = CPH.GetTwitchUsersVar<int>(varName, true);
+                    if (userVarList != null)
+                    {
+                        for (int i = 0; i < userVarList.Count; i++)
+                        {
+                            var uv = userVarList[i];
+                            if (uv != null && !string.IsNullOrEmpty(uv.UserName))
+                                usersToClear[uv.UserName] = true;
+                        }
+                    }
+
+                    List<LeaderboardEntry> lb = LoadLeaderboardUnsafe(systemName);
+                    for (int i = 0; i < lb.Count; i++)
+                    {
+                        if (!string.IsNullOrEmpty(lb[i].Username))
+                            usersToClear[lb[i].Username] = true;
+                    }
+
+                    foreach (KeyValuePair<string, bool> kv in usersToClear)
+                    {
+                        CPH.UnsetTwitchUserVar(kv.Key, varName);
+                        clearedUsers++;
+                    }
+                }
+
+                CPH.UnsetGlobalVar(systemName, true);
+                CPH.UnsetGlobalVar(lbVarName, true);
+                CPH.UnsetGlobalVar(lbVarName + "_corrupt_backup", true);
+                CPH.UnsetGlobalVar("leaderboard_" + systemName, true);
+                UnregisterKnownSystemUnsafe(systemName);
+            }
+
+            lock (RankCache)
+            {
+                RankCache.Remove(systemName);
+            }
+
+            CPH.LogInfo(LogTag + " Deleted rank system '" + SanitizeLogText(systemName) + "' (deleteUserPoints=" + deleteUserPoints + ", clearedUsers=" + clearedUsers + ").");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message ?? "Unknown error";
+            CPH.LogError(LogTag + " Error deleting rank system '" + SanitizeLogText(systemName) + "': " + SanitizeLogText(errorMessage));
+            return false;
+        }
+    }
+
     private List<string> GetKnownSystems(MultirankSettings settings)
     {
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2016,6 +2170,8 @@ public class CPHInline
         }
         catch { }
 
+        var candidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         if (settings != null && settings.MultiPresets != null)
         {
             for (int i = 0; i < settings.MultiPresets.Count; i++)
@@ -2026,8 +2182,8 @@ public class CPHInline
                 for (int j = 0; j < parts.Length; j++)
                 {
                     string s = parts[j].Trim();
-                    if (!string.IsNullOrEmpty(s) && !seen.ContainsKey(s))
-                        seen[s] = s;
+                    if (!string.IsNullOrEmpty(s) && !seen.ContainsKey(s) && !candidates.ContainsKey(s))
+                        candidates[s] = s;
                 }
             }
         }
@@ -2035,13 +2191,19 @@ public class CPHInline
         string[] defaults = new string[] { "Giveaway", "Zelda" };
         for (int i = 0; i < defaults.Length; i++)
         {
-            if (!seen.ContainsKey(defaults[i]))
-                seen[defaults[i]] = defaults[i];
+            if (!seen.ContainsKey(defaults[i]) && !candidates.ContainsKey(defaults[i]))
+                candidates[defaults[i]] = defaults[i];
         }
 
-        // Backup- und Export-Dateien scannen, um weitere Systeme zu entdecken
-        ScanDirectoryForSystemNames(GetDefaultBackupDirectory(), "*.txt", seen);
-        ScanDirectoryForSystemNames(GetExportsDirectory(), "*.sb", seen);
+        // Backup- und Export-Dateien scannen, aber nur uebernehmen, wenn sie live in Streamer.bot existieren
+        ScanDirectoryForSystemNames(GetDefaultBackupDirectory(), "*.txt", candidates);
+        ScanDirectoryForSystemNames(GetExportsDirectory(), "*.sb", candidates);
+
+        foreach (KeyValuePair<string, string> kv in candidates)
+        {
+            if (!seen.ContainsKey(kv.Key) && TryProbeRankSystem(kv.Value, out _, out _))
+                seen[kv.Key] = kv.Value;
+        }
 
         List<string> result = new List<string>(seen.Values);
         result.Sort(StringComparer.OrdinalIgnoreCase);
@@ -2453,7 +2615,9 @@ public class CPHInline
         JArray initCollapsed = new JArray();
         initSubs.Add(MakeSbGroup("rank:" + sysKey + ":init:grp:sys", "Set Rank System Name", 0, new JArray
         {
-            MakeSbSetArg("rank:" + sysKey + ":init:sys", "rankSystemName", sys, 0, null)
+            MakeSbSetArg("rank:" + sysKey + ":init:sys", "rankSystemName", sys, 0, null),
+            MakeSbSetArg("rank:" + sysKey + ":init:allow", "allowEditorTest", true, 1, null),
+            MakeSbSetArg("rank:" + sysKey + ":init:count", "rankCount", ranks.Count, 2, null)
         }, "#B31DA2FF"));
 
         for (int i = 0; i < ranks.Count; i++)
@@ -2718,6 +2882,20 @@ public class CPHInline
             new JArray(),
             new JArray()));
 
+        string multirankQueueId = DeterministicGuid("queue:multirank:core");
+        JObject multirankQueue = new JObject
+        {
+            ["id"] = multirankQueueId,
+            ["blocking"] = true,
+            ["name"] = "[Multirank] - Queue - Core"
+        };
+        for (int ai = 0; ai < actions.Count; ai++)
+        {
+            JObject actObj = actions[ai] as JObject;
+            if (actObj != null)
+                actObj["queue"] = multirankQueueId;
+        }
+
         JObject root = new JObject
         {
             ["meta"] = new JObject
@@ -2732,7 +2910,7 @@ public class CPHInline
                 ["actions"] = actions,
                 ["commands"] = commands,
                 ["timers"] = new JArray(),
-                ["queues"] = new JArray()
+                ["queues"] = new JArray { multirankQueue }
             },
             ["version"] = 24,
             ["exportedFrom"] = "1.0.7",
@@ -3127,7 +3305,17 @@ public class CPHInline
                     return;
             }
 
-            RunUpdateCheck(lang, false);
+            // Zeitstempel sowie Action-Argumente sofort auf dem Action-Thread aufloesen,
+            // HTTP-Pruefung im Hintergrund ausfuehren (blockiert nicht die Action-Queue).
+            SetVar(VarLastUpdateCheckIso, GetUtcNow().ToString("o", CultureInfo.InvariantCulture));
+            bool notify = IsConfigBoolTrue("multirankUpdateNotifyChat", VarUpdateNotifyChat, GetSettings().UpdateNotifyChat);
+            string activeChannel = GetActiveUpdateChannel();
+            string updateAvailableTemplate = Msg("mrMsgUpdateAvailable", lang);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { RunUpdateCheck(lang, false, notify, activeChannel, updateAvailableTemplate); }
+                catch (Exception ex) { CPH.LogWarn(LogTag + " Background update check failed: " + SanitizeLogText(ex.Message)); }
+            });
         }
         catch (Exception ex)
         {
@@ -3135,9 +3323,9 @@ public class CPHInline
         }
     }
 
-    private void RunUpdateCheck(string lang, bool isManualCommand)
+    private void RunUpdateCheck(string lang, bool isManualCommand, bool? notifyChat = null, string channelOverride = "", string preloadedUpdateAvailableMsg = null)
     {
-        UpdateCheckResult check = CheckForUpdateInternal();
+        UpdateCheckResult check = CheckForUpdateInternal(channelOverride);
         if (!check.Success)
         {
             CPH.LogWarn(LogTag + " Update check failed: " + SanitizeLogText(check.ErrorMessage));
@@ -3149,9 +3337,10 @@ public class CPHInline
         if (check.UpdateAvailable)
         {
             CPH.LogWarn(LogTag + " Update available (" + check.Channel + ")! Current: v" + ScriptVersion + " -> Latest: v" + check.LatestLabel + " | " + check.ReleaseUrl);
-            if (isManualCommand || IsConfigBoolTrue("multirankUpdateNotifyChat", VarUpdateNotifyChat, GetSettings().UpdateNotifyChat))
+            if (isManualCommand || (notifyChat ?? IsConfigBoolTrue("multirankUpdateNotifyChat", VarUpdateNotifyChat, GetSettings().UpdateNotifyChat)))
             {
-                SafeSendMessage(Msg("mrMsgUpdateAvailable", lang)
+                string template = !string.IsNullOrEmpty(preloadedUpdateAvailableMsg) ? preloadedUpdateAvailableMsg : Msg("mrMsgUpdateAvailable", lang);
+                SafeSendMessage(template
                     .Replace("%currentVersion%", ScriptVersion)
                     .Replace("%latestVersion%", check.LatestLabel)
                     .Replace("%url%", check.ReleaseUrl));
@@ -3388,6 +3577,9 @@ public class CPHInline
         return string.IsNullOrEmpty(cleaned) ? "System" : cleaned;
     }
 
+    private static readonly Dictionary<string, KeyValuePair<string, List<RankData>>> RankCache =
+        new Dictionary<string, KeyValuePair<string, List<RankData>>>(StringComparer.Ordinal);
+
     private List<RankData> LoadRanksDescending(string systemName)
     {
         string jsonArray = CPH.GetGlobalVar<string>(systemName, true);
@@ -3396,10 +3588,16 @@ public class CPHInline
 
         try
         {
+            lock (RankCache)
+            {
+                if (RankCache.TryGetValue(systemName, out KeyValuePair<string, List<RankData>> hit) && hit.Key == jsonArray)
+                    return hit.Value;
+            }
             List<RankData> ranks = JsonConvert.DeserializeObject<List<RankData>>(jsonArray);
             if (ranks == null || ranks.Count == 0)
                 return null;
             ranks.Sort(CompareRankDescending);
+            lock (RankCache) { RankCache[systemName] = new KeyValuePair<string, List<RankData>>(jsonArray, ranks); }
             return ranks;
         }
         catch (Exception ex)
@@ -3425,12 +3623,28 @@ public class CPHInline
         }
         catch (Exception ex)
         {
-            CPH.LogWarn(LogTag + " Corrupted leaderboard cache for '" + SanitizeLogText(systemName) + "', resetting cache: " + SanitizeLogText(ex.Message));
+            CPH.SetGlobalVar(lbVarName + "_corrupt_backup", json, true);
+            CPH.LogWarn(LogTag + " Corrupted leaderboard cache for '" + SanitizeLogText(systemName) + "', backed up to '" + lbVarName + "_corrupt_backup' and resetting cache: " + SanitizeLogText(ex.Message));
             return new List<LeaderboardEntry>();
         }
     }
 
-    private void UpsertLeaderboardEntryInMemory(List<LeaderboardEntry> lb, string username, int points, string userId)
+    // Nur unter StateLock verwenden.
+    private const int MaxWrittenUserIdsCacheEntries = 10000;
+    private static readonly Dictionary<string, string> WrittenUserIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    private static Dictionary<string, LeaderboardEntry> BuildLeaderboardIndex(List<LeaderboardEntry> lb)
+    {
+        var index = new Dictionary<string, LeaderboardEntry>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < lb.Count; i++)
+        {
+            if (lb[i] != null && !string.IsNullOrEmpty(lb[i].Username) && !index.ContainsKey(lb[i].Username))
+                index[lb[i].Username] = lb[i];
+        }
+        return index;
+    }
+
+    private void UpsertLeaderboardEntryInMemory(List<LeaderboardEntry> lb, string username, int points, string userId, Dictionary<string, LeaderboardEntry> index = null)
     {
         if (string.IsNullOrEmpty(username)) return;
 
@@ -3439,18 +3653,28 @@ public class CPHInline
             string storedId = CPH.GetTwitchUserVar<string>(username, "twitchUserId", true);
             userId = !string.IsNullOrEmpty(storedId) ? storedId : "0";
         }
-        else
+        else if (!WrittenUserIds.TryGetValue(username, out string known) || known != userId)
         {
             CPH.SetTwitchUserVar(username, "twitchUserId", userId, true);
+            if (WrittenUserIds.Count >= MaxWrittenUserIdsCacheEntries)
+                WrittenUserIds.Clear();
+            WrittenUserIds[username] = userId;
         }
 
         LeaderboardEntry existing = null;
-        for (int i = 0; i < lb.Count; i++)
+        if (index != null)
         {
-            if (lb[i] != null && string.Equals(lb[i].Username, username, StringComparison.OrdinalIgnoreCase))
+            index.TryGetValue(username, out existing);
+        }
+        else
+        {
+            for (int i = 0; i < lb.Count; i++)
             {
-                existing = lb[i];
-                break;
+                if (lb[i] != null && string.Equals(lb[i].Username, username, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing = lb[i];
+                    break;
+                }
             }
         }
 
@@ -3462,7 +3686,9 @@ public class CPHInline
         }
         else if (points > 0)
         {
-            lb.Add(new LeaderboardEntry { Username = username, UserId = userId, Points = points });
+            var entry = new LeaderboardEntry { Username = username, UserId = userId, Points = points };
+            lb.Add(entry);
+            if (index != null) index[username] = entry;
         }
     }
 
@@ -3518,6 +3744,25 @@ public class CPHInline
         catch
         {
             return 0;
+        }
+    }
+
+    private static readonly object BotCacheLock = new object();
+    private static Dictionary<string, bool> BotCache;
+    private static string BotCacheGroup;
+    private static DateTime BotCacheExpiresUtc;
+
+    private Dictionary<string, bool> LoadIgnoredUsersCached(string botGroupName)
+    {
+        lock (BotCacheLock)
+        {
+            if (BotCache == null || !string.Equals(BotCacheGroup, botGroupName, StringComparison.OrdinalIgnoreCase) || DateTime.UtcNow >= BotCacheExpiresUtc)
+            {
+                BotCache = LoadIgnoredUsers(botGroupName);
+                BotCacheGroup = botGroupName;
+                BotCacheExpiresUtc = DateTime.UtcNow.AddSeconds(60);
+            }
+            return BotCache;
         }
     }
 
@@ -3583,42 +3828,129 @@ public class CPHInline
         }
     }
 
+    private string NormalizeImportMode(string rawMode)
+    {
+        string normalized = (rawMode ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(normalized) || normalized == "overwrite" || normalized == "replace" || normalized == "set")
+            return "overwrite";
+        if (normalized == "add" || normalized == "sum")
+            return "add";
+        if (normalized == "max" || normalized == "highest")
+            return "max";
+
+        CPH.LogWarn(LogTag + " Unknown importMode '" + SanitizeLogText(rawMode) + "', falling back to 'overwrite'.");
+        return "overwrite";
+    }
+
+    private static int ComputeImportedPoints(int currentPoints, int importedPoints, string importMode)
+    {
+        if (importMode == "add")
+        {
+            long sum = (long)currentPoints + importedPoints;
+            return sum > int.MaxValue ? int.MaxValue : (int)sum;
+        }
+        if (importMode == "max")
+            return importedPoints > currentPoints ? importedPoints : currentPoints;
+        return importedPoints;
+    }
+
+    private bool IsPathWithinPluginRoot(string candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+            return false;
+        try
+        {
+            string pluginRoot = Path.GetFullPath(GetPluginRootDirectory());
+            string fullCandidate = Path.GetFullPath(candidatePath);
+            string rootTrimmed = pluginRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(fullCandidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), rootTrimmed, StringComparison.OrdinalIgnoreCase))
+                return true;
+            string rootPrefix = rootTrimmed + Path.DirectorySeparatorChar;
+            return fullCandidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string ValidateAllowedFileSystemPath(string resolvedPath, string argName)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedPath))
+            return "";
+        bool allowExternal = GetArgBool("allowExternalPath", false);
+        if (!allowExternal && !IsPathWithinPluginRoot(resolvedPath))
+        {
+            CPH.LogWarn(LogTag + " Blocked path outside plugin directory for '" + argName + "' ('" + SanitizeLogText(resolvedPath) + "'). Set allowExternalPath=true to explicitly allow external paths.");
+            return "";
+        }
+        return resolvedPath;
+    }
+
     private string ResolveExportDirectory(string rawPath)
     {
+        string resolved;
         if (!string.IsNullOrWhiteSpace(rawPath))
         {
             string trimmed = rawPath.Trim();
-            if (Path.IsPathRooted(trimmed))
-                return trimmed;
-            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
+            resolved = Path.IsPathRooted(trimmed)
+                ? trimmed
+                : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
         }
-
-        string configured = GetGlobalStringRaw(VarBackupFolder);
-        if (!string.IsNullOrWhiteSpace(configured))
+        else
         {
-            string trimmed = configured.Trim();
-            if (Path.IsPathRooted(trimmed))
-                return trimmed;
-            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
+            string configured = GetGlobalStringRaw(VarBackupFolder);
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                string trimmed = configured.Trim();
+                resolved = Path.IsPathRooted(trimmed)
+                    ? trimmed
+                    : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
+            }
+            else
+            {
+                resolved = GetDefaultBackupDirectory();
+            }
         }
 
-        return GetDefaultBackupDirectory();
+        return ValidateAllowedFileSystemPath(resolved, "exportPath");
     }
 
     private string ResolveInputFilePath(string rawPath, string defaultFileName)
     {
+        string resolved;
         if (string.IsNullOrWhiteSpace(rawPath))
-            return Path.Combine(ResolveExportDirectory(""), defaultFileName);
+        {
+            string defaultDir = ResolveExportDirectory("");
+            if (string.IsNullOrEmpty(defaultDir))
+                return "";
+            resolved = Path.Combine(defaultDir, defaultFileName);
+        }
+        else
+        {
+            string trimmed = rawPath.Trim();
+            if (Path.IsPathRooted(trimmed))
+            {
+                resolved = trimmed;
+            }
+            else
+            {
+                string relativeToBase = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
+                if (File.Exists(relativeToBase))
+                {
+                    resolved = relativeToBase;
+                }
+                else
+                {
+                    string defaultDir = ResolveExportDirectory("");
+                    resolved = string.IsNullOrEmpty(defaultDir)
+                        ? relativeToBase
+                        : Path.Combine(defaultDir, trimmed);
+                }
+            }
+        }
 
-        string trimmed = rawPath.Trim();
-        if (Path.IsPathRooted(trimmed))
-            return trimmed;
-
-        string relativeToBase = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed);
-        if (File.Exists(relativeToBase))
-            return relativeToBase;
-
-        return Path.Combine(ResolveExportDirectory(""), trimmed);
+        return ValidateAllowedFileSystemPath(resolved, "filePath");
     }
 
     private string SanitizeFileNameSegment(string name)
@@ -3644,19 +3976,76 @@ public class CPHInline
     }
 
     // =========================================================================
-    // PERMISSION HELPERS (Defense-in-Depth + Streamer.bot Twitch Broadcaster Fix)
+    // PERMISSION HELPERS (Hardened Defense-in-Depth + Streamer.bot Standard)
+    // - Prioritizes strict UserId == BroadcastUserId matching.
+    // - Name-based fallback is restricted to Twitch (YouTube display names are not unique).
+    // - Blocks Shared Chat guests and rejects spoofable flag-only args without chat context.
+    // - Direct editor test requires manual test trigger (not Timer/WS/HTTP DoAction),
+    //   with optional explicit opt-in (allowEditorTest=true) for scripts/timers.
     // =========================================================================
+    private bool IsTwitchCommandSource()
+    {
+        string source = GetArgString("commandSource").ToLowerInvariant();
+        return source == "twitch" || source == "twitchwhisper" || source == "whisper";
+    }
+
+    private bool HasVerifiedChatCommandContext()
+    {
+        string source = GetArgString("commandSource");
+        string userId = GetArgString("userId");
+        return !string.IsNullOrEmpty(source) && !string.IsNullOrEmpty(userId);
+    }
+
+    private bool IsDirectManualEditorTest()
+    {
+        string userId = GetArgString("userId");
+        string userName = GetArgString("user");
+        if (string.IsNullOrEmpty(userName))
+            userName = GetArgString("userName");
+        if (!string.IsNullOrEmpty(userId) || !string.IsNullOrEmpty(userName))
+            return false;
+
+        // Explicit opt-in for timers / automated internal actions without user context
+        if (GetArgBool("allowEditorTest", false))
+            return true;
+
+        // Reject any chat/command source
+        if (!string.IsNullOrEmpty(GetArgString("commandSource")))
+            return false;
+
+        // Reject non-local / remote event sources (WebSocket, HTTP, StreamDeck, Timer, Twitch, YouTube, etc.)
+        // Only empty, "Core", "General", "Application", "Streamerbot", or "Streamer.bot" are local Streamer.bot core sources.
+        string eventSource = GetArgString("eventSource");
+        if (!string.IsNullOrEmpty(eventSource) &&
+            !string.Equals(eventSource, "Core", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(eventSource, "General", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(eventSource, "Application", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(eventSource, "Streamerbot", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(eventSource, "Streamer.bot", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string triggerName = GetArgString("triggerName");
+        string triggerCategory = GetArgString("triggerCategory");
+        if (!string.IsNullOrEmpty(triggerName))
+        {
+            return string.Equals(triggerName, "Test", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(triggerName, "Streamer.bot Started", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(triggerName, "StreamerbotStarted", StringComparison.OrdinalIgnoreCase);
+        }
+        if (!string.IsNullOrEmpty(triggerCategory))
+        {
+            return string.Equals(triggerCategory, "Core", StringComparison.OrdinalIgnoreCase) ||
+                   triggerCategory.StartsWith("Core/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Fallback for manual Run / unit-test harnesses where trigger metadata is absent and no remote args exist
+        return string.IsNullOrEmpty(GetArgString("rawInput")) && string.IsNullOrEmpty(GetArgString("command"));
+    }
+
     private bool IsCurrentUserBroadcaster()
     {
         if (IsArgTrue("isFromSharedChatGuest"))
             return false;
-
-        if (IsArgTrue("isBroadcaster") || IsArgTrue("isOwner") || IsArgTrue("isChannelOwner"))
-            return true;
-
-        string role = GetArgString("role");
-        if (role == "4" || string.Equals(role, "broadcaster", StringComparison.OrdinalIgnoreCase))
-            return true;
 
         string userId = GetArgString("userId");
         string userLogin = GetArgString("userName");
@@ -3667,24 +4056,43 @@ public class CPHInline
         string bcLogin = GetArgString("broadcastUserName");
         string bcDisplay = GetArgString("broadcastUser");
 
+        // 1. Primary: Strict ID comparison (platform-independent, unspoofable by display name)
         if (!string.IsNullOrEmpty(userId) && !string.IsNullOrEmpty(bcId))
             return string.Equals(userId, bcId, StringComparison.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrEmpty(effectiveLogin) && !string.IsNullOrEmpty(bcLogin))
-            return string.Equals(effectiveLogin, bcLogin, StringComparison.OrdinalIgnoreCase);
+        // 2. Twitch API broadcaster check (ID-first, login fallback only on Twitch)
+        if (IsTwitchCommandSource() && IsConnectedTwitchBroadcaster(userId, effectiveLogin, userDisplay))
+            return true;
 
-        if (!string.IsNullOrEmpty(userDisplay) && !string.IsNullOrEmpty(bcDisplay))
-            return string.Equals(userDisplay, bcDisplay, StringComparison.OrdinalIgnoreCase);
+        // 3. Name-based fallback ONLY for Twitch (YouTube display names are NOT unique!)
+        if (IsTwitchCommandSource())
+        {
+            if (!string.IsNullOrEmpty(effectiveLogin) && !string.IsNullOrEmpty(bcLogin))
+                return string.Equals(effectiveLogin, bcLogin, StringComparison.OrdinalIgnoreCase);
 
-        return IsConnectedTwitchBroadcaster(userId, effectiveLogin, userDisplay);
+            if (!string.IsNullOrEmpty(userDisplay) && !string.IsNullOrEmpty(bcDisplay))
+                return string.Equals(userDisplay, bcDisplay, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 4. Role/flag fallback ONLY when a verified chat command context is present
+        if (HasVerifiedChatCommandContext())
+        {
+            string role = GetArgString("role");
+            if (role == "4" || string.Equals(role, "broadcaster", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (IsArgTrue("isBroadcaster") || IsArgTrue("isOwner") || IsArgTrue("isChannelOwner") || IsArgTrue("isTwitchBroadcaster"))
+                return true;
+        }
+
+        return false;
     }
 
     protected virtual bool IsConnectedTwitchBroadcaster(string userId, string userLogin, string userDisplay)
     {
         try
         {
-            string source = GetArgString("commandSource").ToLowerInvariant();
-            if (!string.IsNullOrEmpty(source) && source != "twitch")
+            if (!IsTwitchCommandSource())
                 return false;
 
             var bc = CPH.TwitchGetBroadcaster();
@@ -3709,7 +4117,7 @@ public class CPHInline
 
     private bool IsCurrentUserMod()
     {
-        if (IsArgTrue("isFromSharedChatGuest"))
+        if (IsArgTrue("isFromSharedChatGuest") || !HasVerifiedChatCommandContext())
             return false;
 
         if (IsArgTrue("isMod") || IsArgTrue("isModerator"))
@@ -3723,22 +4131,18 @@ public class CPHInline
 
     private bool HasBroadcasterPermission(out string userName)
     {
-        string userId = GetArgString("userId");
         userName = GetArgString("user");
         if (string.IsNullOrEmpty(userName))
             userName = GetArgString("userName");
-        bool isDirectEditorTest = string.IsNullOrEmpty(userId) && string.IsNullOrEmpty(userName);
-        return IsCurrentUserBroadcaster() || isDirectEditorTest;
+        return IsCurrentUserBroadcaster() || IsDirectManualEditorTest();
     }
 
     private bool HasAdminPermission(out string userName)
     {
-        string userId = GetArgString("userId");
         userName = GetArgString("user");
         if (string.IsNullOrEmpty(userName))
             userName = GetArgString("userName");
-        bool isDirectEditorTest = string.IsNullOrEmpty(userId) && string.IsNullOrEmpty(userName);
-        return IsCurrentUserBroadcaster() || IsCurrentUserMod() || isDirectEditorTest;
+        return IsCurrentUserBroadcaster() || IsCurrentUserMod() || IsDirectManualEditorTest();
     }
 
     // =========================================================================
@@ -3789,9 +4193,8 @@ public class CPHInline
 
     private bool TryGetRawArg(string key, out object value)
     {
-        value = null;
-        if (args != null && args.TryGetValue(key, out value))
-            return true;
+        // Always use Streamer.bot's action-scoped, thread-safe CPH.TryGetArg() instead of
+        // the shared CPHInline.args instance field (which leaks/overwrites keys across actions).
         return CPH.TryGetArg(key, out value);
     }
 
@@ -3996,35 +4399,30 @@ public class CPHInline
                 return false;
 
             string lnkPath = Path.Combine(pluginRoot, PluginReadmeLinkFileName);
-            string systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-            if (string.IsNullOrEmpty(systemDir))
+            string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (string.IsNullOrEmpty(windowsDir))
                 return false;
 
-            string psPath = Path.Combine(Path.Combine(Path.Combine(systemDir, "WindowsPowerShell"), "v1.0"), "powershell.exe");
-            if (!File.Exists(psPath))
+            // Use WScript.Shell via COM reflection (no powershell.exe process spawn / no AV/EDR false positives)
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null)
                 return false;
 
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = psPath,
-                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut($env:SBOT_LNK_PATH); $s.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'; $s.Arguments = $env:SBOT_LNK_URL; $s.Description = $env:SBOT_LNK_URL; $s.Save()\"",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            startInfo.EnvironmentVariables["SBOT_LNK_PATH"] = lnkPath;
-            startInfo.EnvironmentVariables["SBOT_LNK_URL"] = repoUrl;
+            object shell = Activator.CreateInstance(shellType);
+            if (shell == null)
+                return false;
 
-            using (var process = Process.Start(startInfo))
-            {
-                if (process == null)
-                    return false;
-                if (!process.WaitForExit(3000))
-                {
-                    try { process.Kill(); } catch { }
-                    return false;
-                }
-                return process.ExitCode == 0 && File.Exists(lnkPath);
-            }
+            object shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+            if (shortcut == null)
+                return false;
+
+            Type scType = shortcut.GetType();
+            scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { Path.Combine(windowsDir, "explorer.exe") });
+            scType.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { repoUrl });
+            scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { repoUrl });
+            scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+
+            return File.Exists(lnkPath);
         }
         catch
         {
@@ -4610,10 +5008,7 @@ public class CPHInline
         {
             string argVal = GetArgStringRaw(key);
             if (!string.IsNullOrEmpty(argVal))
-            {
-                SetVar(GlobalPrefix + key, argVal);
                 return argVal;
-            }
             MultirankSettings s = GetSettings();
             if (s != null && s.CustomMessages != null && s.CustomMessages.TryGetValue(key, out string jsonVal) && !string.IsNullOrEmpty(jsonVal))
                 return jsonVal;
@@ -5149,6 +5544,7 @@ public class CPHInline
 
             // Footer controls
             var txtFooterStatus = (TextBlock)win.FindName("TxtFooterStatus");
+            var btnDefaults = (Button)win.FindName("BtnDefaults");
             var btnSave = (Button)win.FindName("BtnSave");
             var btnCancel = (Button)win.FindName("BtnCancel");
 
@@ -5394,6 +5790,7 @@ public class CPHInline
             var btnRankSaveLive = (Button)win.FindName("BtnRankSaveLive");
             var btnRankExportSb = (Button)win.FindName("BtnRankExportSb");
             var btnRankOpenExports = (Button)win.FindName("BtnRankOpenExports");
+            var btnRankDelete = (Button)win.FindName("BtnRankDelete");
 
             List<string> discoveredRankSystems = new List<string>();
             bool suppressRankSysEvents = false;
@@ -5468,7 +5865,17 @@ public class CPHInline
                 suppressRankSysEvents = false;
 
                 if (selectIdx >= 0 && selectIdx < discoveredRankSystems.Count)
+                {
                     loadRankSystemIntoEditor(discoveredRankSystems[selectIdx]);
+                }
+                else
+                {
+                    suppressRankSysEvents = true;
+                    txtRankSysName.Text = "";
+                    txtRankDefs.Text = "";
+                    txtRankSysStats.Text = "Kein Rangsystem vorhanden — klicke auf '➕ Neu' oder importiere ein System.";
+                    suppressRankSysEvents = false;
+                }
             };
 
             lstRankSystems.SelectionChanged += delegate
@@ -5558,6 +5965,54 @@ public class CPHInline
                 txtRankActionStatus.Text = "✅ Rangsystem '" + sysName + "' mit " + parsedRanks.Count + " Rang/Rängen live in Streamer.bot gespeichert!";
                 txtFooterStatus.Text = "✅ Live gespeichert: " + sysName + " (" + parsedRanks.Count + " Ränge)";
             };
+
+            if (btnRankDelete != null)
+            {
+                btnRankDelete.Click += delegate
+                {
+                    string sysName = (txtRankSysName.Text ?? "").Trim();
+                    if (!IsValidRankSystemName(sysName))
+                    {
+                        txtRankActionStatus.Text = "⚠️ Bitte zuerst ein gültiges Rangsystem auswählen oder eingeben.";
+                        return;
+                    }
+
+                    bool isInit;
+                    int rCount, uCount;
+                    InspectRankSystem(sysName, out isInit, out rCount, out uCount);
+
+                    MessageBoxResult confirm = MessageBox.Show(
+                        win,
+                        "Rangsystem '" + sysName + "' wirklich aus Streamer.bot löschen?\r\n\r\n" +
+                        "Gefunden: " + rCount + " Rang/Ränge, " + uCount + " User mit Punkten/Leaderboard-Eintrag.\r\n\r\n" +
+                        "• JA = Rangsystem KOMPLETT löschen (inkl. aller User-Punkte & Leaderboard)\r\n" +
+                        "• NEIN = Nur Rang-Definitionen & Leaderboard löschen (User-Punkte behalten)\r\n" +
+                        "• ABBRECHEN = Nichts löschen\r\n\r\n" +
+                        "Hinweis: Zugehörige Actions/Commands in Streamer.bot bleiben unberührt und können dort bei Bedarf entfernt werden.",
+                        "Rangsystem löschen — " + sysName,
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning);
+
+                    if (confirm == MessageBoxResult.Cancel)
+                        return;
+
+                    bool deletePoints = (confirm == MessageBoxResult.Yes);
+                    int clearedUsers;
+                    string delErr;
+                    if (DeleteRankSystem(sysName, deletePoints, out clearedUsers, out delErr))
+                    {
+                        refreshRankSystemsList("");
+                        txtRankActionStatus.Text = deletePoints
+                            ? "🗑️ Rangsystem '" + sysName + "' inkl. " + clearedUsers + " User-Punkteeinträgen gelöscht."
+                            : "🗑️ Rang-Definitionen & Leaderboard von '" + sysName + "' gelöscht (User-Punkte behalten).";
+                        txtFooterStatus.Text = "🗑️ Rangsystem '" + sysName + "' gelöscht.";
+                    }
+                    else
+                    {
+                        txtRankActionStatus.Text = "❌ Löschen fehlgeschlagen: " + delErr;
+                    }
+                };
+            }
 
             btnRankExportSb.Click += delegate
             {
@@ -6583,6 +7038,38 @@ public class CPHInline
                 SaveSettingsWithBackup(working);
             };
 
+            if (btnDefaults != null)
+            {
+                btnDefaults.Click += delegate
+                {
+                    if (MessageBox.Show(
+                        win,
+                        "Alle Einstellungen auf Standardwerte zurücksetzen?\r\nEin Backup der aktuellen settings.json wird automatisch angelegt.",
+                        "Standardwerte wiederherstellen",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question) != MessageBoxResult.Yes)
+                        return;
+
+                    working = new MultirankSettings();
+                    SaveSettingsWithBackup(working);
+
+                    chkSendChat.IsChecked = working.SendChatResponses;
+                    txtBotGroup.Text = working.BotGroupName ?? "Bots";
+                    txtBackupFolder.Text = working.BackupFolder ?? "";
+                    chkDebug.IsChecked = working.Debug;
+                    chkAutoUpd.IsChecked = working.CheckForUpdates;
+                    chkNotifyChat.IsChecked = working.UpdateNotifyChat;
+                    rbChanDev.IsChecked = string.Equals(working.UpdateChannel, "dev", StringComparison.OrdinalIgnoreCase);
+                    rbChanStable.IsChecked = !rbChanDev.IsChecked.GetValueOrDefault();
+                    txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
+                    chkMultiDefaultSkipEmpty.IsChecked = working.MultiDefaultSkipEmpty;
+                    refreshMultiPresetList(0);
+                    loadSelectedMultiPreset();
+                    txtFooterStatus.Text = "↺ Standardwerte wiederhergestellt & gespeichert (Backup angelegt).";
+                    refreshLiveStatus();
+                };
+            }
+
             // Save & Cancel
             btnSave.Click += delegate
             {
@@ -7409,8 +7896,9 @@ public class CPHInline
         </Grid.ColumnDefinitions>
         <TextBlock x:Name=""TxtFooterStatus"" Text=""Bereit."" Foreground=""#9A9AB0"" VerticalAlignment=""Center"" FontSize=""12""/>
         <StackPanel Grid.Column=""1"" Orientation=""Horizontal"">
-          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" MinWidth=""125""/>
-          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+          <Button x:Name=""BtnDefaults"" Content=""↺ Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
+          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
+          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}""/>
         </StackPanel>
       </Grid>
     </Border>
@@ -7703,7 +8191,8 @@ public class CPHInline
                 <WrapPanel Orientation=""Horizontal"">
                   <Button x:Name=""BtnRankSaveLive"" Content=""💾 Ränge live speichern"" Style=""{StaticResource GreenButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
                   <Button x:Name=""BtnRankExportSb"" Content=""📦 .sb-Paket erstellen &amp; kopieren"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
-                  <Button x:Name=""BtnRankOpenExports"" Content=""📂 Exports-Ordner"" Style=""{StaticResource DarkButton}"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankOpenExports"" Content=""📂 Exports-Ordner"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankDelete"" Content=""🗑️ System löschen"" Style=""{StaticResource DangerButton}"" Padding=""12,7""/>
                 </WrapPanel>
               </StackPanel>
 

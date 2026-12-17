@@ -20,7 +20,7 @@ MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
 NS_UUID = uuid.UUID("7d7730ce-ff4c-44d0-80a4-ae9015357e59")
 
@@ -115,10 +115,10 @@ def gid(key: str) -> str:
 
 
 def make_action(act_id: str, name: str, group: str, sub_actions: list, triggers: list = None,
-                enabled: bool = True, collapsed: list = None) -> dict:
+                enabled: bool = True, collapsed: list = None, queue_id: str = None) -> dict:
     return {
         "id": act_id,
-        "queue": DEFAULT_QUEUE,
+        "queue": queue_id or DEFAULT_QUEUE,
         "enabled": enabled,
         "excludeFromHistory": False,
         "excludeFromPending": False,
@@ -459,6 +459,8 @@ def build_init_rank_action(act_id: str, system_name: str, group: str, ranks: lis
     sub_actions = [
         sa_group(f"init:{system_name}:grp:sys", "Set Rank System Name", 0, [
             sa_set_arg(f"init:{system_name}:sys", "rankSystemName", system_name, 0),
+            sa_set_arg(f"init:{system_name}:allow", "allowEditorTest", True, 1),
+            sa_set_arg(f"init:{system_name}:count", "rankCount", len(ranks), 2),
         ], "#B31DA2FF"),
     ]
     collapsed = []
@@ -791,6 +793,44 @@ def build_all():
 
     act_settings_gui = build_settings_gui_action()
 
+    # Dedicated blocking queue prevents concurrent Execute C# Method calls from
+    # colliding on the shared CPHInline args dictionary (e.g. parallel Startup Init / Timers).
+    multirank_queue_id = gid("queue:multirank:core")
+    multirank_queue = {
+        "id": multirank_queue_id,
+        "blocking": True,
+        "name": "[Multirank] - Queue - Core",
+    }
+
+    queued_actions = [
+        act_live,
+        act_off,
+        act_update_startup,
+        act_update_manual,
+        act_update_download,
+        act_reset_cmd,
+        act_init_gw,
+        act_timer_gw,
+        act_rank_gw,
+        act_lb_gw,
+        act_set_gw,
+        act_reset_gw,
+        act_export_gw,
+        act_import_gw,
+        act_rebuild_gw,
+        act_init_z,
+        act_timer_z,
+        act_rank_z,
+        act_lb_z,
+        act_export_z,
+        act_import_z,
+        act_rebuild_z,
+        act_multi_lb,
+        act_multi_rank,
+    ]
+    for act in queued_actions:
+        act["queue"] = multirank_queue_id
+
     full_export = {
         "meta": {
             "name": "sbot_multirank (Full Setup)",
@@ -829,7 +869,7 @@ def build_all():
                 act_multi_lb,
                 act_multi_rank,
             ],
-            "queues": [],
+            "queues": [multirank_queue],
             "commands": commands,
             "websocketServers": [],
             "websocketClients": [],
