@@ -9,6 +9,7 @@ Conforms to Streamer.bot v1.0.7+ schema (version: 24, mtime=0 -> U0JBRR+LCAAAAAA
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
+SHA256SUMS_PATH = os.path.join(REPO_ROOT, "SHA256SUMS")
 
 VERSION = "2.0.2"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
@@ -910,7 +912,14 @@ def build_all():
     with open(UPDATE_SB_PATH, "w", encoding="ascii", newline="\n") as f:
         f.write(update_sb)
 
+    import_sha = hashlib.sha256(import_sb.encode("ascii")).hexdigest()
+    update_sha = hashlib.sha256(update_sb.encode("ascii")).hexdigest()
+    with open(SHA256SUMS_PATH, "w", encoding="ascii", newline="\n") as f:
+        f.write(f"{import_sha}  import.sb\n")
+        f.write(f"{update_sha}  update.sb\n")
+
     verify_exports(main_cs_bytes, import_sb, update_sb)
+    print(f"OK: Updated SHA256SUMS (import.sb={import_sha[:12]}..., update.sb={update_sha[:12]}...)")
 
 
 def verify_exports(main_cs_bytes: bytes, import_sb: str, update_sb: str):
