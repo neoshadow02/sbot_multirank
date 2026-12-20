@@ -4014,9 +4014,11 @@ public class CPHInline
             return false;
 
         // Reject non-local / remote event sources (WebSocket, HTTP, StreamDeck, Timer, Twitch, YouTube, etc.)
-        // Only empty, "Core", "General", "Application", "Streamerbot", or "Streamer.bot" are local Streamer.bot core sources.
+        // Only empty, "Core", "General", "Application", "Streamerbot", "Streamer.bot", or "misc" (Streamer.bot Core/Startup/Test triggers) are local sources.
         string eventSource = GetArgString("eventSource");
+        bool isMiscSource = string.Equals(eventSource, "misc", StringComparison.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(eventSource) &&
+            !isMiscSource &&
             !string.Equals(eventSource, "Core", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(eventSource, "General", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(eventSource, "Application", StringComparison.OrdinalIgnoreCase) &&
@@ -4039,7 +4041,7 @@ public class CPHInline
         }
 
         // Fallback for manual Run / unit-test harnesses where trigger metadata is absent and no remote args exist
-        return string.IsNullOrEmpty(GetArgString("rawInput")) && string.IsNullOrEmpty(GetArgString("command"));
+        return !isMiscSource && string.IsNullOrEmpty(GetArgString("rawInput")) && string.IsNullOrEmpty(GetArgString("command"));
     }
 
     private bool IsCurrentUserBroadcaster()

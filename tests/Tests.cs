@@ -181,6 +181,14 @@ public static class Program
         outArgs = new object[] { null };
         Assert((bool)hasBc.Invoke(plugin, outArgs) == true, "Streamer.bot Started core trigger allowed");
 
+        SetArgs(plugin, new Dictionary<string, object> { { "triggerName", "Streamer.bot Started" }, { "triggerCategory", "Core" }, { "eventSource", "misc" } });
+        outArgs = new object[] { null };
+        Assert((bool)hasBc.Invoke(plugin, outArgs) == true, "Streamer.bot Started core trigger allowed (eventSource=misc)");
+
+        SetArgs(plugin, new Dictionary<string, object> { { "eventSource", "misc" } });
+        outArgs = new object[] { null };
+        Assert((bool)hasBc.Invoke(plugin, outArgs) == false, "Unknown misc event without core trigger blocked");
+
         SetArgs(plugin, new Dictionary<string, object> { { "eventSource", "Websocket" } });
         outArgs = new object[] { null };
         Assert((bool)hasBc.Invoke(plugin, outArgs) == false, "Remote WebSocket call without user blocked");
