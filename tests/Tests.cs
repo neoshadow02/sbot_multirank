@@ -132,6 +132,14 @@ public class MockCPHBase
     public Dictionary<string, object> args = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 }
 
+public class TestableMultirank : CPHInline
+{
+    public string MockOsCulture = "en-US";
+    protected override string GetOsCultureName() { return MockOsCulture; }
+    public string CallDetectSystemLanguage() { return DetectSystemLanguage(); }
+    public string CallResolveGuiLanguage(string lang) { return ResolveGuiLanguage(lang); }
+}
+
 public static class Program
 {
     private static void Assert(bool cond, string msg)
@@ -337,6 +345,21 @@ public static class Program
         Assert(plugin.CPH.GetGlobalVar<string>("sbot_multirank_leaderboard_TempSys", true) == null, "TempSys leaderboard global removed");
         Assert(plugin.CPH.GetGlobalVar<string>("sbot_multirank_knownSystems", true) == "[\"Giveaway\"]", "TempSys removed from knownSystems");
         Assert(plugin.CPH.GetTwitchUserVar<int>("hero", "watchtimePoints_TempSys", true) == 0, "TempSys user points cleared");
+
+        // 6. OS language auto-detection & GUI i18n fallback tests
+        var langTester = new TestableMultirank();
+        var osMap = new Dictionary<string, string>
+        {
+            { "de-DE", "de" }, { "en-US", "en" }, { "es-ES", "es" }, { "fr-FR", "fr" },
+            { "pt-BR", "pt-br" }, { "tr-TR", "tr" }, { "nl-NL", "nl" }, { "pl-PL", "pl" },
+            { "ja-JP", "en" }, { "", "en" }
+        };
+        foreach (var kv in osMap)
+        {
+            langTester.MockOsCulture = kv.Key;
+            Assert(langTester.CallDetectSystemLanguage() == kv.Value, "OS culture '" + kv.Key + "' -> '" + kv.Value + "'");
+        }
+        Assert(langTester.CallResolveGuiLanguage("custom") == "en", "ResolveGuiLanguage('custom') == 'en'");
 
         Console.WriteLine("ALL sbot_multirank TESTS PASSED!");
         return 0;

@@ -44,7 +44,7 @@ public class CPHInline
     // =========================================================================
     // CONSTANTS & CONFIGURATION KEYS
     // =========================================================================
-    private const string ScriptVersion = "2.0.2";
+    private const string ScriptVersion = "2.1.0";
     private const string GitHubRepoOwner = "neoshadow02";
     private const string GitHubRepoName = "sbot_multirank";
     private const string GitHubRepoUrl = "https://github.com/" + GitHubRepoOwner + "/" + GitHubRepoName;
@@ -210,7 +210,7 @@ public class CPHInline
 
     public class MultirankSettings
     {
-        public string Language { get; set; } = "de";
+        public string Language { get; set; } = "";
         public bool Debug { get; set; } = true;
         public string BotGroupName { get; set; } = "";
         public string BackupFolder { get; set; } = "";
@@ -4974,8 +4974,258 @@ public class CPHInline
     }
 
     // =========================================================================
-    // MULTILINGUAL SYSTEM (8 Built-in Languages + custom)
+    // MULTILINGUAL SYSTEM (8 Built-in Languages + custom + OS Auto-Detection + GUI i18n)
     // =========================================================================
+    protected virtual string GetOsCultureName()
+    {
+        try
+        {
+            var ui = CultureInfo.CurrentUICulture;
+            if (ui != null && !string.IsNullOrEmpty(ui.Name)) return ui.Name;
+            var inst = CultureInfo.InstalledUICulture;
+            if (inst != null && !string.IsNullOrEmpty(inst.Name)) return inst.Name;
+        }
+        catch { }
+        return "en";
+    }
+
+    protected string DetectSystemLanguage()
+    {
+        string raw = (GetOsCultureName() ?? "").Trim().ToLowerInvariant().Replace("_", "-");
+        if (string.IsNullOrEmpty(raw)) return "en";
+        if (raw == "de" || raw.StartsWith("de-")) return "de";
+        if (raw == "en" || raw.StartsWith("en-")) return "en";
+        if (raw == "es" || raw.StartsWith("es-")) return "es";
+        if (raw == "fr" || raw.StartsWith("fr-")) return "fr";
+        if (raw == "pt" || raw.StartsWith("pt-")) return "pt-br";
+        if (raw == "tr" || raw.StartsWith("tr-")) return "tr";
+        if (raw == "nl" || raw.StartsWith("nl-")) return "nl";
+        if (raw == "pl" || raw.StartsWith("pl-")) return "pl";
+        return "en";
+    }
+
+    protected string ResolveGuiLanguage(string lang)
+    {
+        string normalized = NormalizeLanguage(lang);
+        return normalized == "custom" ? "en" : normalized;
+    }
+
+    private static int GetGuiLangIndex(string lang)
+    {
+        if (string.IsNullOrEmpty(lang)) return 1;
+        switch (lang.Trim().ToLowerInvariant())
+        {
+            case "de": return 0;
+            case "en": return 1;
+            case "es": return 2;
+            case "fr": return 3;
+            case "pt-br": return 4;
+            case "tr": return 5;
+            case "nl": return 6;
+            case "pl": return 7;
+            default: return 1;
+        }
+    }
+
+    // [0]=de, [1]=en, [2]=es, [3]=fr, [4]=pt-br, [5]=tr, [6]=nl, [7]=pl
+    private static readonly Dictionary<string, string[]> GuiTexts = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["hdr_title"] = new[] { "🏆 Multirank Settings", "🏆 Multirank Settings", "🏆 Ajustes de Multirank", "🏆 Paramètres Multirank", "🏆 Configurações Multirank", "🏆 Multirank Ayarları", "🏆 Multirank Instellingen", "🏆 Ustawienia Multirank" },
+        ["hdr_chan_dev"] = new[] { "CHANNEL: DEV", "CHANNEL: DEV", "CANAL: DEV", "CANAL : DEV", "CANAL: DEV", "KANAL: DEV", "KANAAL: DEV", "KANAŁ: DEV" },
+        ["hdr_chan_stable"] = new[] { "CHANNEL: STABLE", "CHANNEL: STABLE", "CANAL: STABLE", "CANAL : STABLE", "CANAL: STABLE", "KANAL: STABLE", "KANAAL: STABLE", "KANAŁ: STABLE" },
+        ["nav_0"] = new[] { "1. Allgemein", "1. General", "1. General", "1. Général", "1. Geral", "1. Genel", "1. Algemeen", "1. Ogólne" },
+        ["nav_1"] = new[] { "2. Rangsysteme", "2. Rank Systems", "2. Sistemas de Rango", "2. Systèmes de Rang", "2. Sistemas de Rank", "2. Rütbe Sistemleri", "2. Rangsystemen", "2. Systemy Rang" },
+        ["nav_2"] = new[] { "3. Sprache & Texte", "3. Language & Texts", "3. Idioma y Textos", "3. Langue & Textes", "3. Idioma e Textos", "3. Dil ve Metinler", "3. Taal & Teksten", "3. Język i Teksty" },
+        ["nav_3"] = new[] { "4. Update & Kanal", "4. Update & Channel", "4. Actualización y Canal", "4. Mise à jour & Canal", "4. Atualização e Canal", "4. Güncelleme ve Kanal", "4. Update & Kanaal", "4. Aktualizacja i Kanał" },
+        ["nav_4"] = new[] { "5. System & Status", "5. System & Status", "5. Sistema y Estado", "5. Système & Statut", "5. Sistema e Status", "5. Sistem ve Durum", "5. Systeem & Status", "5. System i Status" },
+        ["nav_5"] = new[] { "6. Changelog", "6. Changelog", "6. Historial", "6. Changelog", "6. Changelog", "6. Değişiklikler", "6. Changelog", "6. Zmiany" },
+        ["btn_defaults"] = new[] { "↺ Standardwerte", "↺ Defaults", "↺ Predeterminados", "↺ Par défaut", "↺ Padrões", "↺ Varsayılanlar", "↺ Standaard", "↺ Domyślne" },
+        ["btn_close"] = new[] { "Schließen", "Close", "Cerrar", "Fermer", "Fechar", "Kapat", "Sluiten", "Zamknij" },
+        ["btn_save"] = new[] { "💾 Speichern", "💾 Save", "💾 Guardar", "💾 Enregistrer", "💾 Salvar", "💾 Kaydet", "💾 Opslaan", "💾 Zapisz" },
+        ["status_ready"] = new[] { "Bereit.", "Ready.", "Listo.", "Prêt.", "Pronto.", "Hazır.", "Gereed.", "Gotowe." },
+        ["status_saved"] = new[] { "✅ Gespeichert in {0}", "✅ Saved to {0}", "✅ Guardado en {0}", "✅ Enregistré dans {0}", "✅ Salvo em {0}", "✅ Kaydedildi: {0}", "✅ Opgeslagen in {0}", "✅ Zapisano w {0}" },
+        ["status_defaults_saved"] = new[] { "↺ Standardwerte wiederhergestellt & gespeichert (Backup angelegt).", "↺ Defaults restored & saved (backup created).", "↺ Predeterminados restaurados y guardados.", "↺ Valeurs par défaut restaurées et enregistrées.", "↺ Padrões restaurados e salvos (backup criado).", "↺ Varsayılanlar geri yüklendi ve kaydedildi.", "↺ Standaardwaarden hersteld en opgeslagen.", "↺ Przywrócono i zapisano wartości domyślne." },
+        ["msg_defaults_title"] = new[] { "Standardwerte wiederherstellen", "Restore Defaults", "Restaurar predeterminados", "Rétablir les défauts", "Restaurar padrões", "Varsayılanları Geri Yükle", "Standaardwaarden herstellen", "Przywróć domyślne" },
+        ["msg_defaults_confirm"] = new[] { "Alle Einstellungen auf Standardwerte zurücksetzen?\nEin Backup der aktuellen settings.json wird automatisch angelegt.", "Reset all settings to default values?\nA backup of your current settings.json will be created automatically.", "¿Restablecer todos los ajustes a los valores predeterminados?\nSe creará una copia de seguridad automática de settings.json.", "Réinitialiser tous les paramètres aux valeurs par défaut ?\nUne sauvegarde de settings.json sera créée automatiquement.", "Redefinir todas as configurações para os padrões?\nUm backup automático do settings.json será criado.", "Tüm ayarlar varsayılan değerlere sıfırlansın mı?\nMevcut settings.json otomatik olarak yedeklenecektir.", "Alle instellingen terugzetten naar standaardwaarden?\nEr wordt automatisch een back-up van settings.json gemaakt.", "Zresetować wszystkie ustawienia do domyślnych?\nAutomatycznie zostanie utworzona kopia zapasowa settings.json." },
+        ["subtab_general"] = new[] { "⚙️ Allgemein", "⚙️ General", "⚙️ General", "⚙️ Général", "⚙️ Geral", "⚙️ Genel", "⚙️ Algemeen", "⚙️ Ogólne" },
+        ["subtab_vars"] = new[] { "🔧 Erweitert (Variablen)", "🔧 Advanced (Variables)", "🔧 Avanzado (Variables)", "🔧 Avancé (Variables)", "🔧 Avançado (Variáveis)", "🔧 Gelişmiş (Değişkenler)", "🔧 Geavanceerd (Variabelen)", "🔧 Zaawansowane (Zmienne)" },
+        ["t1_base_title"] = new[] { "⚙️ MULTIRANK GRUNDEINSTELLUNGEN", "⚙️ MULTIRANK GENERAL SETTINGS", "⚙️ AJUSTES GENERALES DE MULTIRANK", "⚙️ PARAMÈTRES GÉNÉRAUX MULTIRANK", "⚙️ CONFIGURAÇÕES GERAIS MULTIRANK", "⚙️ MULTIRANK GENEL AYARLAR", "⚙️ MULTIRANK ALGEMENE INSTELLINGEN", "⚙️ OGÓLNE USTAWIENIA MULTIRANK" },
+        ["t1_chk_chat"] = new[] { "Chat-Antworten aktivieren (multirankSendChatResponses)", "Enable chat responses (multirankSendChatResponses)", "Activar respuestas en el chat (multirankSendChatResponses)", "Activer les réponses dans le chat (multirankSendChatResponses)", "Ativar respostas no chat (multirankSendChatResponses)", "Sohbet yanıtlarını etkinleştir (multirankSendChatResponses)", "Chatantwoorden inschakelen (multirankSendChatResponses)", "Włącz odpowiedzi na czacie (multirankSendChatResponses)" },
+        ["t1_bot_lbl"] = new[] { "Bot-Gruppe zum Ignorieren (multirankBotGroupName)", "Bot group to ignore (multirankBotGroupName)", "Grupo de bots a ignorar (multirankBotGroupName)", "Groupe de bots à ignorer (multirankBotGroupName)", "Grupo de bots a ignorar (multirankBotGroupName)", "Yoksayılacak bot grubu (multirankBotGroupName)", "Botgroep om te negeren (multirankBotGroupName)", "Grupa botów do ignorowania (multirankBotGroupName)" },
+        ["t1_bot_hint"] = new[] { "Streamer.bot User-Gruppe (z. B. Bots), deren Accounts keine WatchPoints erhalten und nicht im Leaderboard erscheinen.", "Streamer.bot user group (e.g. Bots) excluded from WatchPoints and leaderboards.", "Grupo de usuarios de Streamer.bot (ej. Bots) excluido de puntos y clasificaciones.", "Groupe Streamer.bot (ex. Bots) exclu des WatchPoints et classements.", "Grupo de usuários do Streamer.bot (ex. Bots) excluído de pontos e rankings.", "WatchPoints ve sıralamadan hariç tutulan Streamer.bot kullanıcı grubu (örn. Bots).", "Streamer.bot-gebruikersgroep (bijv. Bots) uitgesloten van WatchPoints en ranglijsten.", "Grupa użytkowników Streamer.bot (np. Bots) wykluczona z punktów i rankingów." },
+        ["t1_bkp_lbl"] = new[] { "Benutzerdefinierter Export-/Backup-Ordner (optional)", "Custom export / backup folder (optional)", "Carpeta personalizada de exportación / respaldo (opcional)", "Dossier d'export / sauvegarde personnalisé (optionnel)", "Pasta personalizada de exportação / backup (opcional)", "Özel dışa aktarma / yedekleme klasörü (isteğe bağlı)", "Aangepaste export-/back-upmap (optioneel)", "Niestandardowy folder eksportu / kopii (opcjonalnie)" },
+        ["t1_bkp_hint"] = new[] { "Leer lassen für Standard: plugins\\sbot_multirank\\data\\backups", "Leave empty for default: plugins\\sbot_multirank\\data\\backups", "Dejar vacío para predeterminado: plugins\\sbot_multirank\\data\\backups", "Laisser vide par défaut : plugins\\sbot_multirank\\data\\backups", "Deixe vazio para padrão: plugins\\sbot_multirank\\data\\backups", "Varsayılan için boş bırakın: plugins\\sbot_multirank\\data\\backups", "Leeg laten voor standaard: plugins\\sbot_multirank\\data\\backups", "Pozostaw puste dla domyślnego: plugins\\sbot_multirank\\data\\backups" },
+        ["t1_info_title"] = new[] { "🏆 RANGSYSTEME & BEFEHLE", "🏆 RANK SYSTEMS & COMMANDS", "🏆 SISTEMAS DE RANGO Y COMANDOS", "🏆 SYSTÈMES DE RANG & COMMANDES", "🏆 SISTEMAS DE RANK E COMANDOS", "🏆 RÜTBE SİSTEMLERİ VE KOMUTLAR", "🏆 RANGSYSTEMEN & COMMANDO'S", "🏆 SYSTEMY RANG I KOMENDY" },
+        ["t1_info_body"] = new[] { "Multirank unterstützt beliebig viele parallele Rang- & Punktesysteme (z. B. Giveaway, Zelda).\n\nMit Multi-Abfragen (!top10 / !rank) lassen sich mehrere Systeme gleichzeitig über benannte Presets (Tab 2) oder das Argument rankSystemNames abfragen.", "Multirank supports unlimited parallel rank & point systems (e.g. Giveaway, Zelda).\n\nWith multi-queries (!top10 / !rank) you can query multiple systems at once via named presets (Tab 2) or the rankSystemNames argument.", "Multirank admite sistemas de rango paralelos ilimitados (ej. Giveaway, Zelda).\n\nCon consultas múltiples (!top10 / !rank) puedes consultar varios sistemas a la vez mediante presets (Pestaña 2).", "Multirank prend en charge un nombre illimité de systèmes de rang parallèles (ex. Giveaway, Zelda).\n\nLes requêtes multiples (!top10 / !rank) interrogent plusieurs systèmes via des presets (Onglet 2).", "Multirank suporta sistemas de rank paralelos ilimitados (ex. Giveaway, Zelda).\n\nCom consultas múltiplas (!top10 / !rank) você consulta vários sistemas de uma vez via presets (Aba 2).", "Multirank sınırsız paralel rütbe ve puan sistemini destekler (örn. Giveaway, Zelda).\n\nÇoklu sorgular (!top10 / !rank) ile birden fazla sistemi tek seferde sorgulayabilirsiniz (Sekme 2).", "Multirank ondersteunt onbeperkte parallelle rang- en puntensystemen (bijv. Giveaway, Zelda).\n\nMet multi-queries (!top10 / !rank) vraag je meerdere systemen tegelijk op via presets (Tab 2).", "Multirank obsługuje nieograniczoną liczbę równoległych systemów rang (np. Giveaway, Zelda).\n\nZapytania wielokrotne (!top10 / !rank) pozwalają odpytywać wiele systemów naraz przez presety (Zakładka 2)." },
+        ["t1_upd_hint"] = new[] { "Broadcaster-Update-Befehle:\n• !multirankUpdate — Prüft auf neue Version\n• !multirankGetUpdate [full] [stable|dev] — Lädt update.sb / import.sb herunter", "Broadcaster update commands:\n• !multirankUpdate — Checks for a new version\n• !multirankGetUpdate [full] [stable|dev] — Downloads update.sb / import.sb", "Comandos de actualización (Broadcaster):\n• !multirankUpdate — Comprueba nueva versión\n• !multirankGetUpdate [full] [stable|dev] — Descarga update.sb / import.sb", "Commandes de mise à jour (Broadcaster) :\n• !multirankUpdate — Vérifie les mises à jour\n• !multirankGetUpdate [full] [stable|dev] — Télécharge update.sb / import.sb", "Comandos de atualização (Broadcaster):\n• !multirankUpdate — Verifica nova versão\n• !multirankGetUpdate [full] [stable|dev] — Baixa update.sb / import.sb", "Yayıncı güncelleme komutları:\n• !multirankUpdate — Yeni sürümü kontrol eder\n• !multirankGetUpdate [full] [stable|dev] — update.sb / import.sb indirir", "Broadcaster-updatecommando's:\n• !multirankUpdate — Controleert op nieuwe versie\n• !multirankGetUpdate [full] [stable|dev] — Downloadt update.sb / import.sb", "Komendy aktualizacji (Broadcaster):\n• !multirankUpdate — Sprawdza nową wersję\n• !multirankGetUpdate [full] [stable|dev] — Pobiera update.sb / import.sb" },
+        ["t2_sub_ranks"] = new[] { "🏆 Rangsysteme", "🏆 Rank Systems", "🏆 Sistemas de Rango", "🏆 Systèmes de Rang", "🏆 Sistemas de Rank", "🏆 Rütbe Sistemleri", "🏆 Rangsystemen", "🏆 Systemy Rang" },
+        ["t2_sub_multi"] = new[] { "📋 Multi-Abfragen (!top10 / !rank)", "📋 Multi-Queries (!top10 / !rank)", "📋 Consultas Múltiples (!top10 / !rank)", "📋 Multi-Requêtes (!top10 / !rank)", "📋 Multi-Consultas (!top10 / !rank)", "📋 Çoklu Sorgular (!top10 / !rank)", "📋 Multi-Queries (!top10 / !rank)", "📋 Zapytania Wielokrotne (!top10 / !rank)" },
+        ["t2_detected_title"] = new[] { "🏆 ERKANNTE RANGSYSTEME", "🏆 DETECTED RANK SYSTEMS", "🏆 SISTEMAS DETECTADOS", "🏆 SYSTÈMES DÉTECTÉS", "🏆 SISTEMAS DETECTADOS", "🏆 ALGILANAN SİSTEMLER", "🏆 GEDETECTEERDE SYSTEMEN", "🏆 WYKRYTE SYSTEMY" },
+        ["t2_btn_new"] = new[] { "➕ Neu", "➕ New", "➕ Nuevo", "➕ Nouveau", "➕ Novo", "➕ Yeni", "➕ Nieuw", "➕ Nowy" },
+        ["t2_btn_scan"] = new[] { "🔄 Scannen", "🔄 Scan", "🔄 Escanear", "🔄 Scanner", "🔄 Escanear", "🔄 Tara", "🔄 Scannen", "🔄 Skanuj" },
+        ["t2_discover_title"] = new[] { "🔍 SYSTEM SUCHEN / AUFNEHMEN", "🔍 DISCOVER / ADD SYSTEM", "🔍 BUSCAR / AÑADIR SISTEMA", "🔍 CHERCHER / AJOUTER SYSTÈME", "🔍 BUSCAR / ADICIONAR SISTEMA", "🔍 SİSTEM ARA / EKLE", "🔍 SYSTEEM ZOEKEN / TOEVOEGEN", "🔍 ZNAJDŹ / DODAJ SYSTEM" },
+        ["t2_discover_hint"] = new[] { "Prüft, ob ein System bereits in Streamer.bot existiert, und nimmt es in die Liste auf.", "Checks whether a system already exists in Streamer.bot and adds it to the list.", "Comprueba si un sistema existe en Streamer.bot y lo añade a la lista.", "Vérifie si un système existe déjà dans Streamer.bot et l'ajoute à la liste.", "Verifica se um sistema já existe no Streamer.bot e o adiciona à lista.", "Bir sistemin Streamer.bot'ta zaten var olup olmadığını kontrol eder ve listeye ekler.", "Controleert of een systeem al in Streamer.bot bestaat en voegt het toe.", "Sprawdza, czy system istnieje już w Streamer.bot i dodaje go do listy." },
+        ["t2_btn_check"] = new[] { "Prüfen", "Check", "Comprobar", "Vérifier", "Verificar", "Kontrol Et", "Controleren", "Sprawdź" },
+        ["t2_edit_title"] = new[] { "✨ RANGSYSTEM BEARBEITEN / NEU ERSTELLEN", "✨ EDIT / CREATE RANK SYSTEM", "✨ EDITAR / CREAR SISTEMA DE RANGO", "✨ MODIFIER / CRÉER UN SYSTÈME", "✨ EDITAR / CRIAR SISTEMA DE RANK", "✨ RÜTBE SİSTEMİNİ DÜZENLE / OLUŞTUR", "✨ RANGSYSTEEM BEWERKEN / MAKEN", "✨ EDYTUJ / UTWÓRZ SYSTEM RANG" },
+        ["t2_sys_name_lbl"] = new[] { "Rangsystem-Name (z. B. Potsgeworfen, Zelda, Saison1)", "Rank system name (e.g. Giveaway, Zelda, Season1)", "Nombre del sistema (ej. Giveaway, Zelda, Temporada1)", "Nom du système (ex. Giveaway, Zelda, Saison1)", "Nome do sistema (ex. Giveaway, Zelda, Temporada1)", "Rütbe sistemi adı (örn. Giveaway, Zelda, Sezon1)", "Naam rangsysteem (bijv. Giveaway, Zelda, Seizoen1)", "Nazwa systemu rang (np. Giveaway, Zelda, Sezon1)" },
+        ["t2_pts_tick_lbl"] = new[] { "Punkte/Tick", "Points/Tick", "Puntos/Tick", "Points/Tick", "Pontos/Tick", "Puan/Tick", "Punten/Tick", "Punkty/Tick" },
+        ["t2_cmd_rank"] = new[] { "Rank-Command", "Rank Command", "Comando Rank", "Commande Rank", "Comando Rank", "Rütbe Komutu", "Rank-commando", "Komenda Rank" },
+        ["t2_cmd_lb"] = new[] { "Top10-Command", "Top10 Command", "Comando Top10", "Commande Top10", "Comando Top10", "Top10 Komutu", "Top10-commando", "Komenda Top10" },
+        ["t2_cmd_add"] = new[] { "Add-Command (Mod)", "Add Command (Mod)", "Comando Add (Mod)", "Commande Add (Mod)", "Comando Add (Mod)", "Ekle Komutu (Mod)", "Add-commando (Mod)", "Komenda Add (Mod)" },
+        ["t2_cmd_set"] = new[] { "Set-Command (Mod)", "Set Command (Mod)", "Comando Set (Mod)", "Commande Set (Mod)", "Comando Set (Mod)", "Ayarla Komutu (Mod)", "Set-commando (Mod)", "Komenda Set (Mod)" },
+        ["t2_chk_cmds_en"] = new[] { "Commands beim Import aktivieren", "Enable commands on import", "Activar comandos al importar", "Activer les commandes à l'import", "Ativar comandos ao importar", "İçe aktarırken komutları etkinleştir", "Commando's activeren bij import", "Włącz komendy przy imporcie" },
+        ["t2_chk_timer"] = new[] { "Watchtime-Timer-Action (Present Viewers) mit erzeugen", "Include watchtime timer action (Present Viewers)", "Incluir acción de temporizador Watchtime (Present Viewers)", "Inclure l'action timer Watchtime (Present Viewers)", "Incluir ação de timer Watchtime (Present Viewers)", "Watchtime zamanlayıcı eylemini dahil et (Present Viewers)", "Watchtime-timeractie meesturen (Present Viewers)", "Dołącz akcję timera Watchtime (Present Viewers)" },
+        ["t2_defs_lbl"] = new[] { "Rang-Definitionen (eine Zeile pro Rang: Rangname;Punkte)", "Rank definitions (one line per rank: RankName;Points)", "Definiciones de rango (una línea por rango: Nombre;Puntos)", "Définitions de rang (une ligne par rang : Nom;Points)", "Definições de rank (uma linha por rank: Nome;Pontos)", "Rütbe tanımları (satır başına bir rütbe: Ad;Puan)", "Rangdefinities (één regel per rang: Rangnaam;Punten)", "Definicje rang (jedna linia na rangę: Nazwa;Punkty)" },
+        ["t2_action_hint"] = new[] { "Erstellt die Gruppe [sbot_multirank] Multirank - <Name> inkl. addPoints(), setWatchPoints(), User-Rank, Leaderboard & Admin-Actions als .sb-Paket.", "Creates group [sbot_multirank] Multirank - <Name> incl. addPoints(), setWatchPoints(), User Rank, Leaderboard & Admin actions as a .sb package.", "Crea el grupo [sbot_multirank] Multirank - <Nombre> con addPoints(), setWatchPoints(), Rango, Leaderboard y acciones Admin como paquete .sb.", "Crée le groupe [sbot_multirank] Multirank - <Nom> avec addPoints(), setWatchPoints(), Rang, Leaderboard & actions Admin en paquet .sb.", "Cria o grupo [sbot_multirank] Multirank - <Nome> com addPoints(), setWatchPoints(), Rank, Leaderboard e ações Admin como pacote .sb.", "[sbot_multirank] Multirank - <Ad> grubunu addPoints(), setWatchPoints(), Rütbe, Sıralama ve Yönetici eylemleriyle .sb paketi olarak oluşturur.", "Maakt groep [sbot_multirank] Multirank - <Naam> incl. addPoints(), setWatchPoints(), Rang, Leaderboard & Admin-acties als .sb-pakket.", "Tworzy grupę [sbot_multirank] Multirank - <Nazwa> z addPoints(), setWatchPoints(), Rangą, Rankingiem i akcjami Admina jako pakiet .sb." },
+        ["t2_btn_save_live"] = new[] { "💾 Ränge live speichern", "💾 Save Ranks Live", "💾 Guardar rangos en vivo", "💾 Enregistrer rangs live", "💾 Salvar ranks ao vivo", "💾 Rütbeleri Canlı Kaydet", "💾 Rangen live opslaan", "💾 Zapisz rangi na żywo" },
+        ["t2_btn_export_sb"] = new[] { "📦 .sb-Paket erstellen & kopieren", "📦 Build & Copy .sb Package", "📦 Crear y copiar paquete .sb", "📦 Créer & copier paquet .sb", "📦 Criar e copiar pacote .sb", "📦 .sb Paketi Oluştur ve Kopyala", "📦 .sb-pakket maken & kopiëren", "📦 Utwórz i skopiuj pakiet .sb" },
+        ["t2_btn_exports_dir"] = new[] { "📂 Exports-Ordner", "📂 Exports Folder", "📂 Carpeta Exports", "📂 Dossier Exports", "📂 Pasta Exports", "📂 Dışa Aktarım Klasörü", "📂 Exportmap", "📂 Folder Eksportu" },
+        ["t2_btn_delete_sys"] = new[] { "🗑️ System löschen", "🗑️ Delete System", "🗑️ Eliminar sistema", "🗑️ Supprimer système", "🗑️ Excluir sistema", "🗑️ Sistemi Sil", "🗑️ Systeem verwijderen", "🗑️ Usuń system" },
+        ["t2_multi_title"] = new[] { "📋 MULTI-ABFRAGE-PRESETS", "📋 MULTI-QUERY PRESETS", "📋 PRESETS MULTI-CONSULTA", "📋 PRESETS MULTI-REQUÊTES", "📋 PRESETS MULTI-CONSULTA", "📋 ÇOKLU SORGU ÖN AYARLARI", "📋 MULTI-QUERY PRESETS", "📋 PRESETY MULTI-ZAPYTAŃ" },
+        ["t2_btn_del"] = new[] { "🗑️ Löschen", "🗑️ Delete", "🗑️ Eliminar", "🗑️ Supprimer", "🗑️ Excluir", "🗑️ Sil", "🗑️ Verwijderen", "🗑️ Usuń" },
+        ["t2_multi_def_title"] = new[] { "⚙️ GLOBALE MULTI-DEFAULTS", "⚙️ GLOBAL MULTI DEFAULTS", "⚙️ VALORES PREDETERMINADOS MULTI", "⚙️ DÉFAUTS MULTI GLOBAUX", "⚙️ PADRÕES MULTI GLOBAIS", "⚙️ GENEL ÇOKLU VARSAYILANLAR", "⚙️ GLOBALE MULTI-STANDAARDEN", "⚙️ GLOBALNE DOMYŚLNE MULTI" },
+        ["t2_multi_def_delay"] = new[] { "Standard-Pause zwischen Nachrichten (ms)", "Default delay between messages (ms)", "Pausa predeterminada entre mensajes (ms)", "Délai par défaut entre messages (ms)", "Atraso padrão entre mensagens (ms)", "Mesajlar arası varsayılan gecikme (ms)", "Standaardpauze tussen berichten (ms)", "Domyślna przerwa między wiadomościami (ms)" },
+        ["t2_multi_def_skip"] = new[] { "Leere Systeme standardmäßig überspringen", "Skip empty systems by default", "Omitir sistemas vacíos por defecto", "Ignorer les systèmes vides par défaut", "Ignorar sistemas vazios por padrão", "Boş sistemleri varsayılan olarak atla", "Lege systemen standaard overslaan", "Domyślnie pomijaj puste systemy" },
+        ["t2_preset_title"] = new[] { "✏️ PRESET-KONFIGURATION (!top10 / !rank)", "✏️ PRESET CONFIGURATION (!top10 / !rank)", "✏️ CONFIGURACIÓN DE PRESET (!top10 / !rank)", "✏️ CONFIGURATION PRESET (!top10 / !rank)", "✏️ CONFIGURAÇÃO DE PRESET (!top10 / !rank)", "✏️ ÖN AYAR YAPILANDIRMASI (!top10 / !rank)", "✏️ PRESET-CONFIGURATIE (!top10 / !rank)", "✏️ KONFIGURACJA PRESETU (!top10 / !rank)" },
+        ["t2_preset_name"] = new[] { "Preset-Name (für Action-Argument multiPreset)", "Preset name (for action argument multiPreset)", "Nombre del preset (para argumento multiPreset)", "Nom du preset (pour argument multiPreset)", "Nome do preset (para argumento multiPreset)", "Ön ayar adı (multiPreset argümanı için)", "Presetnaam (voor actie-argument multiPreset)", "Nazwa presetu (dla argumentu multiPreset)" },
+        ["t2_preset_sys"] = new[] { "Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)", "Rank systems (comma-separated, in output order, max 10)", "Sistemas de rango (separados por coma, máx. 10)", "Systèmes de rang (séparés par virgule, max 10)", "Sistemas de rank (separados por vírgula, máx. 10)", "Rütbe sistemleri (virgülle ayrılmış, en fazla 10)", "Rangsystemen (kommagescheiden, max. 10)", "Systemy rang (oddzielone przecinkami, maks. 10)" },
+        ["t2_preset_sys_hint"] = new[] { "Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus.", "Example: Zelda, Giveaway — outputs Zelda first, then Giveaway.", "Ejemplo: Zelda, Giveaway — muestra primero Zelda y luego Giveaway.", "Exemple : Zelda, Giveaway — affiche Zelda puis Giveaway.", "Exemplo: Zelda, Giveaway — exibe primeiro Zelda e depois Giveaway.", "Örnek: Zelda, Giveaway — önce Zelda, sonra Giveaway çıktısı verir.", "Voorbeeld: Zelda, Giveaway — toont eerst Zelda, daarna Giveaway.", "Przykład: Zelda, Giveaway — wyświetla najpierw Zelda, potem Giveaway." },
+        ["t2_preset_top"] = new[] { "Top-Plätze für Leaderboard (1–25)", "Top places for leaderboard (1–25)", "Posiciones Top para clasificación (1–25)", "Places Top pour le classement (1–25)", "Posições Top para ranking (1–25)", "Sıralama için üst sıralar (1–25)", "Top-plaatsen voor ranglijst (1–25)", "Liczba miejsc w rankingu (1–25)" },
+        ["t2_preset_delay"] = new[] { "Pause zwischen Chat-Nachrichten (0–5000 ms)", "Delay between chat messages (0–5000 ms)", "Pausa entre mensajes de chat (0–5000 ms)", "Délai entre messages chat (0–5000 ms)", "Atraso entre mensagens de chat (0–5000 ms)", "Sohbet mesajları arası gecikme (0–5000 ms)", "Pauze tussen chatberichten (0–5000 ms)", "Przerwa między wiadomościami (0–5000 ms)" },
+        ["t2_preset_skip"] = new[] { "Leere / nicht initialisierte Systeme im Chat überspringen", "Skip empty / uninitialized systems in chat", "Omitir sistemas vacíos / no inicializados en el chat", "Ignorer les systèmes vides / non initialisés", "Ignorar sistemas vazios / não inicializados no chat", "Boş / başlatılmamış sistemleri sohbette atla", "Lege / niet-geïnitialiseerde systemen overslaan", "Pomijaj puste / niezainicjowane systemy na czacie" },
+        ["t2_preset_chat"] = new[] { "Chat-Ausgabe für dieses Preset aktivieren", "Enable chat output for this preset", "Activar salida de chat para este preset", "Activer la sortie chat pour ce preset", "Ativar saída de chat para este preset", "Bu ön ayar için sohbet çıktısını etkinleştir", "Chatuitvoer voor deze preset inschakelen", "Włącz wysyłanie na czat dla tego presetu" },
+        ["var_all_cats"] = new[] { "Alle Kategorien", "All Categories", "Todas las categorías", "Toutes les catégories", "Todas as categorias", "Tüm Kategoriler", "Alle categorieën", "Wszystkie kategorie" },
+        ["var_search_tip"] = new[] { "Nach Variablenname oder Beschreibung filtern", "Filter by variable name or description", "Filtrar por nombre de variable o descripción", "Filtrer par nom de variable ou description", "Filtrar por nome da variável ou descrição", "Değişken adına veya açıklamasına göre filtrele", "Filteren op variabelenaam of beschrijving", "Filtruj według nazwy zmiennej lub opisu" },
+        ["var_btn_reload"] = new[] { "🔄 Live laden", "🔄 Reload Live", "🔄 Recargar", "🔄 Recharger", "🔄 Recarregar", "🔄 Yenile", "🔄 Herladen", "🔄 Odśwież" },
+        ["var_list_title"] = new[] { "📋 STREAMER.BOT GLOBAL VARIABLES (LIVE)", "📋 STREAMER.BOT GLOBAL VARIABLES (LIVE)", "📋 VARIABLES GLOBALES DE STREAMER.BOT (LIVE)", "📋 VARIABLES GLOBALES STREAMER.BOT (LIVE)", "📋 VARIÁVEIS GLOBAIS DO STREAMER.BOT (LIVE)", "📋 STREAMER.BOT GENEL DEĞİŞKENLERİ (CANLI)", "📋 STREAMER.BOT GLOBALE VARIABELEN (LIVE)", "📋 ZMIENNE GLOBALNE STREAMER.BOT (LIVE)" },
+        ["var_edit_title"] = new[] { "✏️ WERT KORRIGIEREN / LIVE SETZEN", "✏️ EDIT / SET LIVE VALUE", "✏️ EDITAR / ESTABLECER VALOR EN VIVO", "✏️ MODIFIER / DÉFINIR EN DIRECT", "✏️ EDITAR / DEFINIR VALOR AO VIVO", "✏️ DEĞERİ DÜZENLE / CANLI AYARLA", "✏️ WAARDE BEWERKEN / LIVE INSTELLEN", "✏️ EDYTUJ / USTAW NA ŻYWO" },
+        ["var_select_hint"] = new[] { "Wähle links eine Variable aus.", "Select a variable on the left.", "Selecciona una variable a la izquierda.", "Sélectionnez une variable à gauche.", "Selecione uma variável à esquerda.", "Soldan bir değişken seçin.", "Selecteer links een variabele.", "Wybierz zmienną po lewej." },
+        ["var_int_lbl"] = new[] { "Ganzzahl-Wert:", "Integer Value:", "Valor entero:", "Valeur entière :", "Valor inteiro:", "Tam Sayı Değeri:", "Geheel getal:", "Wartość całkowita:" },
+        ["var_bool_lbl"] = new[] { "Status (Boolean):", "Status (Boolean):", "Estado (Booleano):", "Statut (Booléen) :", "Status (Booleano):", "Durum (Boolean):", "Status (Boolean):", "Status (Boolean):" },
+        ["var_str_lbl"] = new[] { "Text-Wert:", "Text Value:", "Valor de texto:", "Valeur texte :", "Valor de texto:", "Metin Değeri:", "Tekstwaarde:", "Wartość tekstowa:" },
+        ["var_btn_apply"] = new[] { "✅ Live setzen", "✅ Set Live", "✅ Aplicar", "✅ Appliquer", "✅ Aplicar", "✅ Uygula", "✅ Toepassen", "✅ Zastosuj" },
+        ["var_btn_reset"] = new[] { "↺ Standard", "↺ Default", "↺ Predet.", "↺ Défaut", "↺ Padrão", "↺ Varsayılan", "↺ Standaard", "↺ Domyślna" },
+        ["var_unset_tip"] = new[] { "Variable in Streamer.bot löschen (Unset)", "Delete variable in Streamer.bot (Unset)", "Eliminar variable en Streamer.bot (Unset)", "Supprimer la variable dans Streamer.bot (Unset)", "Excluir variável no Streamer.bot (Unset)", "Streamer.bot'ta değişkeni sil (Unset)", "Variabele verwijderen in Streamer.bot (Unset)", "Usuń zmienną w Streamer.bot (Unset)" },
+        ["var_custom_title"] = new[] { "➕ Freie Global-Variable setzen", "➕ Set Custom Global Variable", "➕ Establecer variable global libre", "➕ Définir une variable globale libre", "➕ Definir variável global livre", "➕ Özel Genel Değişken Ayarla", "➕ Vrije globale variabele instellen", "➕ Ustaw dowolną zmienną globalną" },
+        ["var_custom_apply"] = new[] { "Setzen", "Set", "Fijar", "Définir", "Definir", "Ayarla", "Instellen", "Ustaw" },
+        ["var_status_reloaded"] = new[] { "🔄 Alle Live-Variablen frisch aus Streamer.bot geladen.", "🔄 Reloaded all live variables from Streamer.bot.", "🔄 Variables en vivo recargadas desde Streamer.bot.", "🔄 Variables en direct rechargées depuis Streamer.bot.", "🔄 Variáveis ao vivo recarregadas do Streamer.bot.", "🔄 Tüm canlı değişkenler Streamer.bot'tan yenilendi.", "🔄 Alle live-variabelen opnieuw geladen uit Streamer.bot.", "🔄 Przeładowano zmienne na żywo ze Streamer.bot." },
+        ["var_status_applied"] = new[] { "✅ Live gesetzt: {0} = {1}", "✅ Set live: {0} = {1}", "✅ Aplicado: {0} = {1}", "✅ Défini : {0} = {1}", "✅ Definido: {0} = {1}", "✅ Ayarlandı: {0} = {1}", "✅ Ingesteld: {0} = {1}", "✅ Ustawiono: {0} = {1}" },
+        ["var_status_reset"] = new[] { "↺ Auf Standard zurückgesetzt: {0} = {1}", "↺ Reset to default: {0} = {1}", "↺ Restablecido: {0} = {1}", "↺ Réinitialisé : {0} = {1}", "↺ Redefinido: {0} = {1}", "↺ Sıfırlandı: {0} = {1}", "↺ Gereset: {0} = {1}", "↺ Przywrócono: {0} = {1}" },
+        ["var_status_unset"] = new[] { "🗑️ Variable gelöscht (Unset): {0}", "🗑️ Variable deleted (Unset): {0}", "🗑️ Variable eliminada (Unset): {0}", "🗑️ Variable supprimée (Unset) : {0}", "🗑️ Variável excluída (Unset): {0}", "🗑️ Değişken silindi (Unset): {0}", "🗑️ Variabele verwijderd (Unset): {0}", "🗑️ Usunięto zmienną (Unset): {0}" },
+        ["var_status_unset_err"] = new[] { "⚠️ Unset fehlgeschlagen: {0}", "⚠️ Unset failed: {0}", "⚠️ Error al eliminar: {0}", "⚠️ Échec de suppression : {0}", "⚠️ Falha ao excluir: {0}", "⚠️ Silme başarısız: {0}", "⚠️ Verwijderen mislukt: {0}", "⚠️ Błąd usuwania: {0}" },
+        ["var_status_custom_ok"] = new[] { "✅ Freie Variable live gesetzt: {0} ({1}) = {2}", "✅ Custom variable set live: {0} ({1}) = {2}", "✅ Variable libre aplicada: {0} ({1}) = {2}", "✅ Variable libre définie : {0} ({1}) = {2}", "✅ Variável livre definida: {0} ({1}) = {2}", "✅ Özel değişken ayarlandı: {0} ({1}) = {2}", "✅ Vrije variabele ingesteld: {0} ({1}) = {2}", "✅ Ustawiono zmienną: {0} ({1}) = {2}" },
+        ["lang_title"] = new[] { "🌍 SPRACHE", "🌍 LANGUAGE", "🌍 IDIOMA", "🌍 LANGUE", "🌍 IDIOMA", "🌍 DİL", "🌍 TAAL", "🌍 JĘZYK" },
+        ["lang_btn_tpl"] = new[] { "📋 Vorlage in Custom kopieren", "📋 Copy Template to Custom", "📋 Copiar plantilla a Custom", "📋 Copier modèle vers Custom", "📋 Copiar modelo para Custom", "📋 Şablonu Özele Kopyala", "📋 Sjabloon naar Custom kopiëren", "📋 Kopiuj szablon do Custom" },
+        ["lang_keys_title"] = new[] { "NACHRICHTEN-SCHLÜSSEL", "MESSAGE KEYS", "CLAVES DE MENSAJE", "CLÉS DE MESSAGE", "CHAVES DE MENSAGEM", "MESAJ ANAHTARLARI", "BERICHTSLEUTELS", "KLUCZE WIADOMOŚCI" },
+        ["lang_editor_title"] = new[] { "✏️ TEXT-EDITOR & PLATZHALTER", "✏️ TEXT EDITOR & PLACEHOLDERS", "✏️ EDITOR DE TEXTO Y MARCADORES", "✏️ ÉDITEUR DE TEXTE & VARIABLES", "✏️ EDITOR DE TEXTO E MARCADORES", "✏️ METİN DÜZENLEYİCİ VE YER TUTUCULAR", "✏️ TEKSTEDITOR & PLAATSHOUDERS", "✏️ EDYTOR TEKSTU I ZNACZNIKI" },
+        ["lang_tokens_hint"] = new[] { "Klicke auf einen Platzhalter zum Einfügen (im custom-Modus):", "Click a placeholder to insert (in custom mode):", "Haz clic en un marcador para insertar (en modo custom):", "Cliquez sur une variable pour insérer (en mode custom) :", "Clique em um marcador para inserir (no modo custom):", "Eklemek için bir yer tutucuya tıklayın (custom modunda):", "Klik op een plaatshouder om in te voegen (in custom-modus):", "Kliknij znacznik, aby wstawić (w trybie custom):" },
+        ["lang_preview_title"] = new[] { "💬 LIVE-CHAT-VORSCHAU", "💬 LIVE CHAT PREVIEW", "💬 VISTA PREVIA DEL CHAT", "💬 APERÇU DU CHAT EN DIRECT", "💬 PRÉVIA DO CHAT AO VIVO", "💬 CANLI SOHBET ÖNİZLEMESİ", "💬 LIVE CHATVOORBEELD", "💬 PODGLĄD CZATU NA ŻYWO" },
+        ["lang_tpl_copied"] = new[] { "Vorlage ({0}) in 'custom' übernommen.", "Template ({0}) copied to 'custom'.", "Plantilla ({0}) copiada a 'custom'.", "Modèle ({0}) copié dans 'custom'.", "Modelo ({0}) copiado para 'custom'.", "Şablon ({0}) 'custom' moduna kopyalandı.", "Sjabloon ({0}) naar 'custom' gekopieerd.", "Szablon ({0}) skopiowany do 'custom'." },
+        ["upd_chan_title"] = new[] { "📡 UPDATE-KANAL & AUTOMATIK", "📡 UPDATE CHANNEL & AUTOMATION", "📡 CANAL DE ACTUALIZACIÓN Y AUTOMATIZACIÓN", "📡 CANAL DE MISE À JOUR & AUTOMATISATION", "📡 CANAL DE ATUALIZAÇÃO E AUTOMAÇÃO", "📡 GÜNCELLEME KANALI VE OTOMASYON", "📡 UPDATEKANAAL & AUTOMATISERING", "📡 KANAŁ AKTUALIZACJI I AUTOMATYZACJA" },
+        ["upd_stable_radio"] = new[] { "📦 Stable (GitHub-Releases)", "📦 Stable (GitHub Releases)", "📦 Stable (Lanzamientos de GitHub)", "📦 Stable (Releases GitHub)", "📦 Stable (Releases do GitHub)", "📦 Stable (GitHub Sürümleri)", "📦 Stable (GitHub Releases)", "📦 Stable (Wydania GitHub)" },
+        ["upd_stable_hint"] = new[] { "Stabile Releases von main.", "Stable releases from main.", "Versiones estables desde main.", "Versions stables depuis main.", "Versões estáveis do branch main.", "main dalından kararlı sürümler.", "Stabiele releases van main.", "Stabilne wydania z gałęzi main." },
+        ["upd_dev_radio"] = new[] { "🧪 Dev / Beta (dev-Branch)", "🧪 Dev / Beta (dev branch)", "🧪 Dev / Beta (rama dev)", "🧪 Dev / Bêta (branche dev)", "🧪 Dev / Beta (branch dev)", "🧪 Dev / Beta (dev dalı)", "🧪 Dev / Beta (dev-branch)", "🧪 Dev / Beta (gałąź dev)" },
+        ["upd_dev_hint"] = new[] { "Neueste Builds direkt vom dev-Branch.", "Latest builds directly from the dev branch.", "Últimas compilaciones directamente de la rama dev.", "Dernières versions directement depuis la branche dev.", "Compilações mais recentes diretamente do branch dev.", "Doğrudan dev dalından en yeni derlemeler.", "Nieuwste builds direct van de dev-branch.", "Najnowsze kompilacje bezpośrednio z gałęzi dev." },
+        ["upd_auto_chk"] = new[] { "Automatisch auf Updates prüfen (alle 24h)", "Automatically check for updates (every 24h)", "Comprobar actualizaciones automáticamente (cada 24h)", "Vérifier automatiquement les mises à jour (toutes les 24h)", "Verificar atualizações automaticamente (a cada 24h)", "Güncellemeleri otomatik kontrol et (her 24 saatte)", "Automatisch controleren op updates (elke 24u)", "Automatycznie sprawdzaj aktualizacje (co 24h)" },
+        ["upd_notify_chk"] = new[] { "Bei neuem Update im Twitch-Chat benachrichtigen", "Notify in Twitch chat when an update is available", "Notificar en el chat de Twitch si hay actualización", "Notifier dans le chat Twitch en cas de mise à jour", "Notificar no chat da Twitch quando houver atualização", "Yeni güncellemede Twitch sohbetinde bildir", "Melden in Twitch-chat bij een nieuwe update", "Powiadamiaj na czacie Twitch o nowej aktualizacji" },
+        ["upd_tok_title"] = new[] { "🔑 GITHUB-TOKEN (OPTIONAL, DPAPI-VERSCHLÜSSELT)", "🔑 GITHUB TOKEN (OPTIONAL, DPAPI-ENCRYPTED)", "🔑 TOKEN DE GITHUB (OPCIONAL, CIFRADO DPAPI)", "🔑 JETON GITHUB (OPTIONNEL, CHIFFRÉ DPAPI)", "🔑 TOKEN GITHUB (OPCIONAL, CRIPTOGRAFADO DPAPI)", "🔑 GITHUB TOKENİ (İSTEĞE BAĞLI, DPAPI ŞİFRELİ)", "🔑 GITHUB-TOKEN (OPTIONEEL, DPAPI-VERSLEUTELD)", "🔑 TOKEN GITHUB (OPCJONALNY, SZYFROWANY DPAPI)" },
+        ["upd_tok_save"] = new[] { "🔒 Token verschlüsselt speichern", "🔒 Save Encrypted Token", "🔒 Guardar token cifrado", "🔒 Enregistrer le jeton chiffré", "🔒 Salvar token criptografado", "🔒 Şifreli Tokeni Kaydet", "🔒 Token versleuteld opslaan", "🔒 Zapisz zaszyfrowany token" },
+        ["upd_tok_clear"] = new[] { "🗑️ Entfernen", "🗑️ Remove", "🗑️ Eliminar", "🗑️ Supprimer", "🗑️ Remover", "🗑️ Kaldır", "🗑️ Verwijderen", "🗑️ Usuń" },
+        ["upd_ctrl_title"] = new[] { "🚀 UPDATE-STEUERUNG", "🚀 UPDATE CONTROLS", "🚀 CONTROL DE ACTUALIZACIONES", "🚀 CONTRÔLE DES MISES À JOUR", "🚀 CONTROLE DE ATUALIZAÇÕES", "🚀 GÜNCELLEME KONTROLÜ", "🚀 UPDATEBEHEER", "🚀 STEROWANIE AKTUALIZACJĄ" },
+        ["upd_installed_lbl"] = new[] { "Installierte Version:", "Installed Version:", "Versión instalada:", "Version installée :", "Versão instalada:", "Yüklü Sürüm:", "Geïnstalleerde versie:", "Zainstalowana wersja:" },
+        ["upd_remote_checking"] = new[] { "Remote-Version: wird geprüft...", "Remote Version: checking...", "Versión remota: comprobando...", "Version distante : vérification...", "Versão remota: verificando...", "Uzak Sürüm: kontrol ediliyor...", "Remote versie: controleren...", "Wersja zdalna: sprawdzanie..." },
+        ["upd_status_checking"] = new[] { "Automatischer Abgleich mit GitHub läuft...", "Syncing with GitHub...", "Sincronizando con GitHub...", "Synchronisation avec GitHub...", "Sincronizando com o GitHub...", "GitHub ile eşitleniyor...", "Synchroniseren met GitHub...", "Synchronizacja z GitHub..." },
+        ["upd_btn_check"] = new[] { "🔍 Jetzt auf Updates prüfen", "🔍 Check for Updates Now", "🔍 Comprobar actualizaciones ahora", "🔍 Vérifier les mises à jour", "🔍 Verificar atualizações agora", "🔍 Şimdi Güncellemeleri Kontrol Et", "🔍 Nu op updates controleren", "🔍 Sprawdź aktualizacje teraz" },
+        ["upd_btn_dl"] = new[] { "⬇️ Update herunterladen (update.sb)", "⬇️ Download Update (update.sb)", "⬇️ Descargar actualización (update.sb)", "⬇️ Télécharger la mise à jour (update.sb)", "⬇️ Baixar atualização (update.sb)", "⬇️ Güncellemeyi İndir (update.sb)", "⬇️ Update downloaden (update.sb)", "⬇️ Pobierz aktualizację (update.sb)" },
+        ["upd_btn_rb"] = new[] { "⏪ Rollback auf letztes Stable-Release", "⏪ Rollback to Latest Stable Release", "⏪ Volver a la última versión Stable", "⏪ Revenir à la dernière version Stable", "⏪ Reverter para a última Stable", "⏪ Son Kararlı Sürüme Geri Dön", "⏪ Terugzetten naar laatste Stable", "⏪ Przywróć ostatnią wersję Stable" },
+        ["upd_btn_open"] = new[] { "📂 Update-Ordner öffnen", "📂 Open Updates Folder", "📂 Abrir carpeta de actualizaciones", "📂 Ouvrir le dossier des mises à jour", "📂 Abrir pasta de atualizações", "📂 Güncelleme Klasörünü Aç", "📂 Updatemap openen", "📂 Otwórz folder aktualizacji" },
+        ["upd_remote_unknown"] = new[] { "Remote-Version: unbekannt", "Remote Version: unknown", "Versión remota: desconocida", "Version distante : inconnue", "Versão remota: desconhecida", "Uzak Sürüm: bilinmiyor", "Remote versie: onbekend", "Wersja zdalna: nieznana" },
+        ["upd_status_unknown"] = new[] { "Status unbekannt ({0})", "Status unknown ({0})", "Estado desconocido ({0})", "Statut inconnu ({0})", "Status desconhecido ({0})", "Durum bilinmiyor ({0})", "Status onbekend ({0})", "Status nieznany ({0})" },
+        ["upd_status_outdated"] = new[] { "Update erforderlich! Neue Version auf GitHub verfügbar.", "Update required! New version available on GitHub.", "¡Actualización requerida! Nueva versión disponible en GitHub.", "Mise à jour requise ! Nouvelle version disponible sur GitHub.", "Atualização necessária! Nova versão disponível no GitHub.", "Güncelleme gerekli! GitHub'da yeni sürüm mevcut.", "Update vereist! Nieuwe versie beschikbaar op GitHub.", "Wymagana aktualizacja! Nowa wersja dostępna na GitHub." },
+        ["upd_status_ok"] = new[] { "Aktuell — du nutzt die neueste Version.", "Up to date — you are running the latest version.", "Actualizado — usas la última versión.", "À jour — vous utilisez la dernière version.", "Atualizado — você está usando a versão mais recente.", "Güncel — en son sürümü kullanıyorsunuz.", "Up-to-date — je gebruikt de nieuwste versie.", "Aktualna — korzystasz z najnowszej wersji." },
+        ["upd_dl_ready_title"] = new[] { "Update bereit", "Update Ready", "Actualización lista", "Mise à jour prête", "Atualização pronta", "Güncelleme Hazır", "Update gereed", "Aktualizacja gotowa" },
+        ["upd_dl_ready_msg"] = new[] { "Update {0} gespeichert ({1}) & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.", "Update {0} saved ({1}) & copied to clipboard!\n\nIn Streamer.bot: Import → Ctrl+V → Overwrite Existing → Import.\n\nAll settings have been saved and this window will now close automatically so the Streamer.bot import does not hang.", "¡Actualización {0} guardada ({1}) y copiada al portapapeles!\n\nEn Streamer.bot: Import → Ctrl+V → Overwrite Existing → Import.\n\nLos ajustes se guardaron y esta ventana se cerrará automáticamente.", "Mise à jour {0} enregistrée ({1}) et copiée dans le presse-papiers !\n\nDans Streamer.bot : Import → Ctrl+V → Overwrite Existing → Import.\n\nLes paramètres sont enregistrés et cette fenêtre va se fermer automatiquement.", "Atualização {0} salva ({1}) e copiada para a área de transferência!\n\nNo Streamer.bot: Import → Ctrl+V → Overwrite Existing → Import.\n\nTodas as configurações foram salvas e esta janela será fechada automaticamente.", "Güncelleme {0} kaydedildi ({1}) ve panoya kopyalandı!\n\nStreamer.bot'ta: Import → Ctrl+V → Overwrite Existing → Import.\n\nTüm ayarlar kaydedildi ve bu pencere şimdi otomatik olarak kapanacak.", "Update {0} opgeslagen ({1}) & naar klembord gekopieerd!\n\nIn Streamer.bot: Import → Ctrl+V → Overwrite Existing → Import.\n\nAlle instellingen zijn opgeslagen en dit venster sluit nu automatisch.", "Aktualizacja {0} zapisana ({1}) i skopiowana do schowka!\n\nW Streamer.bot: Import → Ctrl+V → Overwrite Existing → Import.\n\nUstawienia zostały zapisane, a okno zamknie się automatycznie." },
+        ["upd_rb_ready_title"] = new[] { "Rollback bereit", "Rollback Ready", "Reversión lista", "Retour arrière prêt", "Reversão pronta", "Geri Dönüş Hazır", "Terugzetten gereed", "Przywracanie gotowe" },
+        ["sys_live_title"] = new[] { "📡 LIVE-STATUS", "📡 LIVE STATUS", "📡 ESTADO EN VIVO", "📡 STATUT EN DIRECT", "📡 STATUS AO VIVO", "📡 CANLI DURUM", "📡 LIVE STATUS", "📡 STATUS NA ŻYWO" },
+        ["sys_badge_ready"] = new[] { "BEREIT", "READY", "LISTO", "PRÊT", "PRONTO", "HAZIR", "GEREED", "GOTOWE" },
+        ["sys_badge_upd"] = new[] { "UPDATE VERFÜGBAR", "UPDATE AVAILABLE", "ACTUALIZACIÓN DISPONIBLE", "MISE À JOUR DISPONIBLE", "ATUALIZAÇÃO DISPONÍVEL", "GÜNCELLEME MEVCUT", "UPDATE BESCHIKBAAR", "DOSTĘPNA AKTUALIZACJA" },
+        ["sys_reset_title"] = new[] { "⚠️ RANGSYSTEM ZURÜCKSETZEN", "⚠️ RESET RANK SYSTEM", "⚠️ RESTABLECER SISTEMA", "⚠️ RÉINITIALISER SYSTÈME", "⚠️ REDEFINIR SISTEMA", "⚠️ RÜTBE SİSTEMİNİ SIFIRLA", "⚠️ RANGSYSTEEM RESETTEN", "⚠️ RESETUJ SYSTEM RANG" },
+        ["sys_reset_lbl"] = new[] { "Rangsystem auswählen oder eingeben:", "Select or enter rank system:", "Selecciona o escribe un sistema:", "Sélectionner ou saisir un système :", "Selecione ou digite um sistema:", "Rütbe sistemi seçin veya girin:", "Selecteer of voer rangsysteem in:", "Wybierz lub wpisz system rang:" },
+        ["sys_reset_tip"] = new[] { "Rangsystem-Liste aktualisieren", "Refresh rank system list", "Actualizar lista de sistemas", "Actualiser la liste des systèmes", "Atualizar lista de sistemas", "Rütbe sistemi listesini yenile", "Rangsystemenlijst vernieuwen", "Odśwież listę systemów rang" },
+        ["sys_reset_btn"] = new[] { "🗑️ Rangsystem zurücksetzen", "🗑️ Reset Rank System", "🗑️ Restablecer sistema", "🗑️ Réinitialiser système", "🗑️ Redefinir sistema", "🗑️ Rütbe Sistemini Sıfırla", "🗑️ Rangsysteem resetten", "🗑️ Resetuj system rang" },
+        ["sys_diag_title"] = new[] { "🛠️ DIAGNOSE, DEBUG & ABLAGE", "🛠️ DIAGNOSTICS, DEBUG & STORAGE", "🛠️ DIAGNÓSTICO, DEBUG Y ALMACENAMIENTO", "🛠️ DIAGNOSTIC, DEBUG & STOCKAGE", "🛠️ DIAGNÓSTICO, DEBUG E ARMAZENAMENTO", "🛠️ TANILAMA, HATA AYIKLAMA VE DEPOLAMA", "🛠️ DIAGNOSE, DEBUG & OPSLAG", "🛠️ DIAGNOSTYKA, DEBUG I PLIKI" },
+        ["sys_debug_chk"] = new[] { "Erweitertes Debug-Logging im Streamer.bot-Log aktivieren", "Enable verbose debug logging in Streamer.bot log", "Activar registro de depuración detallado en Streamer.bot", "Activer les logs de débogage détaillés dans Streamer.bot", "Ativar log de depuração detalhado no Streamer.bot", "Streamer.bot günlüğünde ayrıntılı hata ayıklamayı etkinleştir", "Uitgebreide debug-logging in Streamer.bot-log inschakelen", "Włącz szczegółowe logowanie debugowania w Streamer.bot" },
+        ["sys_btn_plugin_dir"] = new[] { "📂 Plugin-Ordner", "📂 Plugin Folder", "📂 Carpeta Plugin", "📂 Dossier Plugin", "📂 Pasta do Plugin", "📂 Eklenti Klasörü", "📂 Pluginmap", "📂 Folder wtyczki" },
+        ["sys_btn_data_dir"] = new[] { "📁 Data-Ordner", "📁 Data Folder", "📁 Carpeta Data", "📁 Dossier Data", "📁 Pasta Data", "📁 Veri Klasörü", "📁 Datamap", "📁 Folder Data" },
+        ["sys_btn_backups_dir"] = new[] { "🗂️ Backups-Ordner", "🗂️ Backups Folder", "🗂️ Carpeta Backups", "🗂️ Dossier Backups", "🗂️ Pasta Backups", "🗂️ Yedekler Klasörü", "🗂️ Back-upmap", "🗂️ Folder kopii" },
+        ["sys_btn_migrate"] = new[] { "📋 Legacy-Migration", "📋 Legacy Migration", "📋 Migración Legacy", "📋 Migration Legacy", "📋 Migração Legacy", "📋 Eski Veri Aktarımı", "📋 Legacy-migratie", "📋 Migracja Legacy" },
+        ["chg_btn_dev"] = new[] { "🧪 Dev-Commits", "🧪 Dev Commits", "🧪 Commits Dev", "🧪 Commits Dev", "🧪 Commits Dev", "🧪 Dev Commitleri", "🧪 Dev-commits", "🧪 Commity Dev" },
+        ["chg_btn_stable"] = new[] { "📦 Releases", "📦 Releases", "📦 Releases", "📦 Releases", "📦 Releases", "📦 Sürümler", "📦 Releases", "📦 Wydania" },
+        ["chg_btn_refresh"] = new[] { "🔄 Aktualisieren", "🔄 Refresh", "🔄 Actualizar", "🔄 Actualiser", "🔄 Atualizar", "🔄 Yenile", "🔄 Vernieuwen", "🔄 Odśwież" },
+        ["chg_btn_github"] = new[] { "↗ Auf GitHub öffnen", "↗ Open on GitHub", "↗ Abrir en GitHub", "↗ Ouvrir sur GitHub", "↗ Abrir no GitHub", "↗ GitHub'da Aç", "↗ Openen op GitHub", "↗ Otwórz na GitHub" },
+        ["chg_meta_init"] = new[] { "Klicke auf „Aktualisieren“, um den Verlauf von GitHub zu laden.", "Click 'Refresh' to load the history from GitHub.", "Haz clic en 'Actualizar' para cargar el historial desde GitHub.", "Cliquez sur 'Actualiser' pour charger l'historique GitHub.", "Clique em 'Atualizar' para carregar o histórico do GitHub.", "GitHub geçmişini yüklemek için 'Yenile'ye tıklayın.", "Klik op 'Vernieuwen' om de geschiedenis van GitHub te laden.", "Kliknij 'Odśwież', aby załadować historię z GitHub." }
+    };
+
+    protected string UiText(string key, string lang)
+    {
+        if (string.IsNullOrEmpty(key)) return "";
+        int idx = GetGuiLangIndex(ResolveGuiLanguage(lang));
+        string[] row;
+        if (GuiTexts.TryGetValue(key, out row) && row != null)
+        {
+            if (idx >= 0 && idx < row.Length && !string.IsNullOrEmpty(row[idx])) return row[idx];
+            if (row.Length > 1 && !string.IsNullOrEmpty(row[1])) return row[1];
+            if (row.Length > 0 && !string.IsNullOrEmpty(row[0])) return row[0];
+        }
+        return key;
+    }
+
+    protected string UiTextFmt(string key, string lang, params object[] args)
+    {
+        string tpl = UiText(key, lang);
+        if (args == null || args.Length == 0) return tpl;
+        try { return string.Format(CultureInfo.InvariantCulture, tpl, args); }
+        catch { return tpl; }
+    }
+
+    private void ApplyGuiLanguageToTree(DependencyObject root, string uiLang)
+    {
+        if (root == null) return;
+        FrameworkElement fe = root as FrameworkElement;
+        if (fe != null && fe.Tag is string tagStr && tagStr.StartsWith("i18n:", StringComparison.Ordinal))
+        {
+            string spec = tagStr.Substring(5);
+            string textKey = spec;
+            string tipKey = null;
+            int sep = spec.IndexOf("|tip:", StringComparison.Ordinal);
+            if (sep >= 0)
+            {
+                textKey = spec.Substring(0, sep);
+                tipKey = spec.Substring(sep + 5);
+            }
+            if (!string.IsNullOrEmpty(textKey))
+            {
+                string localized = UiText(textKey, uiLang);
+                TextBlock tb = fe as TextBlock;
+                if (tb != null) tb.Text = localized;
+                else
+                {
+                    ContentControl cc = fe as ContentControl;
+                    if (cc != null) cc.Content = localized;
+                }
+            }
+            if (!string.IsNullOrEmpty(tipKey))
+                fe.ToolTip = UiText(tipKey, uiLang);
+        }
+
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            DependencyObject dep = child as DependencyObject;
+            if (dep != null)
+                ApplyGuiLanguageToTree(dep, uiLang);
+        }
+    }
+
     private string GetLanguage()
     {
         string argLang = GetArgString("multirankLanguage");
@@ -4994,12 +5244,12 @@ public class CPHInline
         if (s != null && !string.IsNullOrEmpty(s.Language))
             return NormalizeLanguage(s.Language);
         string globalLang = GetGlobalStringRaw(VarLanguage);
-        return !string.IsNullOrEmpty(globalLang) ? NormalizeLanguage(globalLang) : "de";
+        return !string.IsNullOrEmpty(globalLang) ? NormalizeLanguage(globalLang) : DetectSystemLanguage();
     }
 
     private string NormalizeLanguage(string raw)
     {
-        if (string.IsNullOrEmpty(raw)) return "de";
+        if (string.IsNullOrEmpty(raw)) return DetectSystemLanguage();
         string s = raw.Trim().ToLowerInvariant().Replace("_", "-");
         switch (s)
         {
@@ -5012,7 +5262,7 @@ public class CPHInline
             case "tr": case "turkish": case "turkce": case "türkçe": case "tur": return "tr";
             case "nl": case "dutch": case "nederlands": case "nld": return "nl";
             case "pl": case "polish": case "polski": case "pol": return "pl";
-            default: return "de";
+            default: return "en";
         }
     }
 
@@ -5032,7 +5282,7 @@ public class CPHInline
             if (!string.IsNullOrEmpty(savedVal))
                 return savedVal;
 
-            return GetBuiltInMessage(key, "de");
+            return GetBuiltInMessage(key, "en");
         }
         return GetBuiltInMessage(key, normalized);
     }
@@ -5507,6 +5757,8 @@ public class CPHInline
             win = (Window)XamlReader.Parse(SETTINGS_XAML);
             win.Icon = CreatePluginIcon();
             win.SourceInitialized += delegate { EnableDarkTitleBar(win); };
+            string currentUiLang = ResolveGuiLanguage(working.Language);
+            Action<string> applyGuiLanguage = null;
 
             lock (GuiLock) { ActiveSettingsWindow = win; }
 
@@ -5543,7 +5795,6 @@ public class CPHInline
                 for (int i = 0; i < tabPanels.Length; i++)
                 {
                     tabPanels[i].Visibility = (i == idx) ? Visibility.Visible : Visibility.Collapsed;
-                    navBtns[i].Tag = (i == idx) ? "Active" : "";
                     navBtns[i].Foreground = (i == idx) ? BrushFromHex("#FFFFFF") : BrushFromHex("#9A9AB0");
                     navBtns[i].BorderBrush = (i == idx) ? BrushFromHex("#9146FF") : Brushes.Transparent;
                 }
@@ -6176,7 +6427,7 @@ public class CPHInline
                     if (working.CustomMessages.TryGetValue(key, out string val) && !string.IsNullOrEmpty(val))
                         txtMsgEditor.Text = val;
                     else
-                        txtMsgEditor.Text = GetBuiltInMessage(key, "de");
+                        txtMsgEditor.Text = GetBuiltInMessage(key, "en");
                     txtMsgEditor.IsReadOnly = false;
                 }
                 else
@@ -6191,6 +6442,7 @@ public class CPHInline
             cmbLang.SelectionChanged += delegate
             {
                 working.Language = getSelectedLangCode();
+                if (applyGuiLanguage != null) applyGuiLanguage(working.Language);
                 loadSelectedMessage();
             };
 
@@ -6208,12 +6460,12 @@ public class CPHInline
             btnCopyTemplate.Click += delegate
             {
                 string srcLang = getSelectedLangCode();
-                if (string.Equals(srcLang, "custom", StringComparison.OrdinalIgnoreCase)) srcLang = "de";
+                if (string.Equals(srcLang, "custom", StringComparison.OrdinalIgnoreCase)) srcLang = "en";
                 for (int i = 0; i < CustomMessageKeys.Length; i++)
                     working.CustomMessages[CustomMessageKeys[i]] = GetBuiltInMessage(CustomMessageKeys[i], srcLang);
                 cmbLang.SelectedIndex = langCodes.Length - 1; // custom
                 loadSelectedMessage();
-                txtFooterStatus.Text = "Vorlage (" + srcLang + ") in 'custom' übernommen.";
+                txtFooterStatus.Text = UiTextFmt("lang_tpl_copied", currentUiLang, srcLang);
             };
 
             string[] tokens = new string[]
@@ -6279,7 +6531,8 @@ public class CPHInline
                 bool isDev = string.Equals(working.UpdateChannel, "dev", StringComparison.OrdinalIgnoreCase);
                 bdChanStable.BorderBrush = isDev ? BrushFromHex("#323242") : BrushFromHex("#9146FF");
                 bdChanDev.BorderBrush = isDev ? BrushFromHex("#9146FF") : BrushFromHex("#323242");
-                txtChanBadge.Text = isDev ? "CHANNEL: DEV" : "CHANNEL: STABLE";
+                txtChanBadge.Text = UiText(isDev ? "hdr_chan_dev" : "hdr_chan_stable", currentUiLang);
+                win.Title = UiText("hdr_title", currentUiLang) + " — v" + ScriptVersion + (isDev ? " (DEV)" : " (STABLE)");
                 txtChanBadge.Foreground = isDev ? BrushFromHex("#FBBF24") : BrushFromHex("#4ADE80");
                 bdChanBadge.Background = isDev ? BrushFromHex("#3A2B12") : BrushFromHex("#142B20");
                 bdChanBadge.BorderBrush = isDev ? BrushFromHex("#B47409") : BrushFromHex("#22C55E");
@@ -6323,11 +6576,11 @@ public class CPHInline
 
                 styleUpdateBanner("unknown");
                 txtUpdBannerVer.Text = "v" + ScriptVersion + " (" + normChan.ToUpperInvariant() + ")";
-                txtUpdBannerRemote.Text = "Remote-Version: wird geprüft...";
-                txtUpdBannerStatus.Text = "Automatischer Abgleich mit GitHub läuft...";
+                txtUpdBannerRemote.Text = UiText("upd_remote_checking", currentUiLang);
+                txtUpdBannerStatus.Text = UiText("upd_status_checking", currentUiLang);
                 btnCheckNow.IsEnabled = false;
                 if (showFooterStatus)
-                    txtFooterStatus.Text = "Prüfe GitHub auf Updates (" + normChan + ")...";
+                    txtFooterStatus.Text = UiText("upd_status_checking", currentUiLang);
 
                 ThreadPool.QueueUserWorkItem(delegate
                 {
@@ -6357,12 +6610,12 @@ public class CPHInline
 
                             if (res == null || !res.Success)
                             {
-                                string errMsg = SanitizeLogText(res != null && !string.IsNullOrWhiteSpace(res.ErrorMessage) ? res.ErrorMessage : "Netzwerk-/GitHub-Fehler");
+                                string errMsg = SanitizeLogText(res != null && !string.IsNullOrWhiteSpace(res.ErrorMessage) ? res.ErrorMessage : "Network/GitHub error");
                                 styleUpdateBanner("unknown");
-                                txtUpdBannerRemote.Text = "Remote-Version: unbekannt";
-                                txtUpdBannerStatus.Text = "Status unbekannt (" + errMsg + ")";
+                                txtUpdBannerRemote.Text = UiText("upd_remote_unknown", currentUiLang);
+                                txtUpdBannerStatus.Text = UiTextFmt("upd_status_unknown", currentUiLang, errMsg);
                                 if (showFooterStatus)
-                                    txtFooterStatus.Text = "Update-Prüfung fehlgeschlagen: " + errMsg;
+                                    txtFooterStatus.Text = UiTextFmt("upd_status_unknown", currentUiLang, errMsg);
                                 return;
                             }
 
@@ -6394,16 +6647,16 @@ public class CPHInline
                             if (res.UpdateAvailable)
                             {
                                 styleUpdateBanner("outdated");
-                                txtUpdBannerStatus.Text = "Update erforderlich! Neue Version auf GitHub verfügbar.";
+                                txtUpdBannerStatus.Text = UiText("upd_status_outdated", currentUiLang);
                                 if (showFooterStatus)
-                                    txtFooterStatus.Text = "Update verfügbar: " + remoteFmt;
+                                    txtFooterStatus.Text = UiText("upd_status_outdated", currentUiLang) + " (" + remoteFmt + ")";
                             }
                             else
                             {
                                 styleUpdateBanner("ok");
-                                txtUpdBannerStatus.Text = "Aktuell — du nutzt die neueste Version.";
+                                txtUpdBannerStatus.Text = UiText("upd_status_ok", currentUiLang);
                                 if (showFooterStatus)
-                                    txtFooterStatus.Text = "Aktuell (" + remoteFmt + ").";
+                                    txtFooterStatus.Text = UiText("upd_status_ok", currentUiLang) + " (" + remoteFmt + ")";
                             }
                         }));
                     }
@@ -6537,10 +6790,10 @@ public class CPHInline
                                 if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
                                 styleUpdateBanner("ok");
                                 string version = "v" + res.TargetLabel;
-                                string msg = "Update " + version + " gespeichert (" + FormatChatSafePath(res.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
-                                txtUpdBannerVer.Text = version + " geladen";
-                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false);
-                                MessageBox.Show(win, msg, "Update heruntergeladen", MessageBoxButton.OK, MessageBoxImage.Information);
+                                string msg = UiTextFmt("upd_dl_ready_msg", currentUiLang, version, FormatChatSafePath(res.FilePath, false));
+                                txtUpdBannerVer.Text = version;
+                                txtUpdBannerStatus.Text = FormatChatSafePath(res.FilePath, false);
+                                MessageBox.Show(win, msg, UiText("upd_dl_ready_title", currentUiLang), MessageBoxButton.OK, MessageBoxImage.Information);
                                 win.Close();
                             }
                         }));
@@ -6581,10 +6834,10 @@ public class CPHInline
                                 if (saveGuiSettingsSilent != null) saveGuiSettingsSilent();
                                 styleUpdateBanner("ok");
                                 string version = "v" + res.TargetLabel;
-                                string msg = "Rollback auf " + version + " gespeichert (" + FormatChatSafePath(res.FilePath, false) + ") & in Zwischenablage kopiert!\n\nIn Streamer.bot: Import → Strg+V → Overwrite Existing → Import.\n\nAlle Einstellungen wurden gespeichert und dieses Fenster wird jetzt automatisch geschlossen, damit der Import in Streamer.bot nicht hängt.";
+                                string msg = UiTextFmt("upd_dl_ready_msg", currentUiLang, version, FormatChatSafePath(res.FilePath, false));
                                 txtUpdBannerVer.Text = "Rollback: " + version;
-                                txtUpdBannerStatus.Text = "Gespeichert: " + FormatChatSafePath(res.FilePath, false);
-                                MessageBox.Show(win, msg, "Stable Rollback bereit", MessageBoxButton.OK, MessageBoxImage.Information);
+                                txtUpdBannerStatus.Text = FormatChatSafePath(res.FilePath, false);
+                                MessageBox.Show(win, msg, UiText("upd_rb_ready_title", currentUiLang), MessageBoxButton.OK, MessageBoxImage.Information);
                                 win.Close();
                             }
                         }));
@@ -6673,7 +6926,7 @@ public class CPHInline
                 string lastChk = GetGlobalStringRaw(VarLastUpdateCheckIso);
                 string latestVer = GetGlobalStringRaw(VarLatestVersion);
                 ellLiveDot.Fill = updAvail ? BrushFromHex("#F59E0B") : BrushFromHex("#22C55E");
-                txtLiveBadge.Text = updAvail ? "UPDATE VERFÜGBAR" : "BEREIT";
+                txtLiveBadge.Text = UiText(updAvail ? "sys_badge_upd" : "sys_badge_ready", currentUiLang);
                 txtLiveBadge.Foreground = updAvail ? BrushFromHex("#FBBF24") : BrushFromHex("#4ADE80");
 
                 txtLiveBox.Text =
@@ -7059,13 +7312,14 @@ public class CPHInline
                 {
                     if (MessageBox.Show(
                         win,
-                        "Alle Einstellungen auf Standardwerte zurücksetzen?\r\nEin Backup der aktuellen settings.json wird automatisch angelegt.",
-                        "Standardwerte wiederherstellen",
+                        UiText("msg_defaults_confirm", currentUiLang),
+                        UiText("msg_defaults_title", currentUiLang),
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Question) != MessageBoxResult.Yes)
                         return;
 
                     working = new MultirankSettings();
+                    NormalizeSettings(working);
                     SaveSettingsWithBackup(working);
 
                     chkSendChat.IsChecked = working.SendChatResponses;
@@ -7075,12 +7329,21 @@ public class CPHInline
                     chkAutoUpd.IsChecked = working.CheckForUpdates;
                     chkNotifyChat.IsChecked = working.UpdateNotifyChat;
                     rbChanDev.IsChecked = string.Equals(working.UpdateChannel, "dev", StringComparison.OrdinalIgnoreCase);
-                    rbChanStable.IsChecked = !rbChanDev.IsChecked.GetValueOrDefault();
+                    rbChanStable.IsChecked = rbChanDev.IsChecked != true;
                     txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
                     chkMultiDefaultSkipEmpty.IsChecked = working.MultiDefaultSkipEmpty;
+                    for (int li = 0; li < langCodes.Length; li++)
+                    {
+                        if (string.Equals(langCodes[li], working.Language, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cmbLang.SelectedIndex = li;
+                            break;
+                        }
+                    }
+                    if (applyGuiLanguage != null) applyGuiLanguage(working.Language);
                     refreshMultiPresetList(0);
                     loadSelectedMultiPreset();
-                    txtFooterStatus.Text = "↺ Standardwerte wiederhergestellt & gespeichert (Backup angelegt).";
+                    txtFooterStatus.Text = UiText("status_defaults_saved", currentUiLang);
                     refreshLiveStatus();
                 };
             }
@@ -7103,10 +7366,11 @@ public class CPHInline
 
                 int prevMultiIdx = lstMultiPresets.SelectedIndex;
                 SaveSettingsWithBackup(working);
+                if (applyGuiLanguage != null) applyGuiLanguage(working.Language);
                 txtMultiDefaultDelay.Text = working.MultiDefaultDelayMs.ToString(CultureInfo.InvariantCulture);
                 refreshMultiPresetList(prevMultiIdx);
                 loadSelectedMultiPreset();
-                txtFooterStatus.Text = "✅ Gespeichert in plugins\\" + GitHubRepoName + "\\data\\settings.json";
+                txtFooterStatus.Text = UiTextFmt("status_saved", currentUiLang, "plugins\\" + GitHubRepoName + "\\data\\settings.json");
                 refreshLiveStatus();
             };
 
@@ -7186,9 +7450,11 @@ public class CPHInline
             Action rebuildPluginVarCategories = delegate
             {
                 suppressPluginVarCatChange = true;
-                string prevCat = cmbVarCat.SelectedItem != null ? cmbVarCat.SelectedItem.ToString() : "Alle Kategorien";
+                string allCatsLbl = UiText("var_all_cats", currentUiLang);
+                int prevIdx = cmbVarCat.SelectedIndex;
+                string prevCat = (prevIdx > 0 && cmbVarCat.SelectedItem != null) ? cmbVarCat.SelectedItem.ToString() : allCatsLbl;
                 cmbVarCat.Items.Clear();
-                cmbVarCat.Items.Add("Alle Kategorien");
+                cmbVarCat.Items.Add(allCatsLbl);
                 var seenCats = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < allPluginVars.Length; i++)
                 {
@@ -7196,7 +7462,7 @@ public class CPHInline
                     if (!string.IsNullOrEmpty(c) && !seenCats.ContainsKey(c)) { seenCats[c] = true; cmbVarCat.Items.Add(c); }
                 }
                 int catIdx = 0;
-                for (int i = 0; i < cmbVarCat.Items.Count; i++)
+                for (int i = 1; i < cmbVarCat.Items.Count; i++)
                 {
                     if (string.Equals(cmbVarCat.Items[i].ToString(), prevCat, StringComparison.OrdinalIgnoreCase))
                     {
@@ -7243,7 +7509,8 @@ public class CPHInline
                 }
                 string prevKey = (listPluginVars.SelectedIndex >= 0 && listPluginVars.SelectedIndex < filteredPluginVars.Count)
                     ? filteredPluginVars[listPluginVars.SelectedIndex].Key : null;
-                string cat = cmbVarCat.SelectedItem != null ? cmbVarCat.SelectedItem.ToString() : "Alle Kategorien";
+                string allCatsLbl = UiText("var_all_cats", currentUiLang);
+                string cat = cmbVarCat.SelectedItem != null ? cmbVarCat.SelectedItem.ToString() : allCatsLbl;
                 string q = (txtVarSearch.Text ?? "").Trim().ToLowerInvariant();
                 filteredPluginVars.Clear();
                 listPluginVars.Items.Clear();
@@ -7251,7 +7518,7 @@ public class CPHInline
                 for (int i = 0; i < allPluginVars.Length; i++)
                 {
                     PluginVarDescriptor d = allPluginVars[i];
-                    if (cat != "Alle Kategorien" && !string.Equals(d.Category, cat, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (cmbVarCat.SelectedIndex > 0 && cat != allCatsLbl && !string.Equals(d.Category, cat, StringComparison.OrdinalIgnoreCase)) continue;
                     if (!string.IsNullOrEmpty(q) &&
                         d.Key.ToLowerInvariant().IndexOf(q, StringComparison.Ordinal) < 0 &&
                         d.Description.ToLowerInvariant().IndexOf(q, StringComparison.Ordinal) < 0) continue;
@@ -7287,7 +7554,7 @@ public class CPHInline
 
             cmbVarCat.SelectionChanged += delegate { if (!suppressPluginVarCatChange) refreshPluginVarsList(false); };
             txtVarSearch.TextChanged += delegate { refreshPluginVarsList(false); };
-            btnVarReload.Click += delegate { refreshPluginVarsList(true); txtFooterStatus.Text = "🔄 Alle Live-Variablen frisch aus Streamer.bot geladen."; };
+            btnVarReload.Click += delegate { refreshPluginVarsList(true); txtFooterStatus.Text = UiText("var_status_reloaded", currentUiLang); };
             listPluginVars.SelectionChanged += delegate { loadSelectedPluginVarIntoEditor(); };
 
             Action<long> stepPluginVarNum = delegate (long delta)
@@ -7315,11 +7582,11 @@ public class CPHInline
                 if (WriteLivePluginVariable(d.Key, d.Type, raw, d.Persisted, out err))
                 {
                     refreshPluginVarsList(false);
-                    txtFooterStatus.Text = "✅ Live gesetzt: " + d.Key + " = " + raw;
+                    txtFooterStatus.Text = UiTextFmt("var_status_applied", currentUiLang, d.Key, raw);
                 }
                 else
                 {
-                    txtFooterStatus.Text = "⚠️ Fehler: " + err;
+                    txtFooterStatus.Text = "⚠️ " + err;
                 }
             };
             btnVarReset.Click += delegate
@@ -7331,7 +7598,7 @@ public class CPHInline
                 if (WriteLivePluginVariable(d.Key, d.Type, d.DefaultValue, d.Persisted, out err))
                 {
                     refreshPluginVarsList(false);
-                    txtFooterStatus.Text = "↺ Auf Standard zurückgesetzt: " + d.Key + " = " + d.DefaultValue;
+                    txtFooterStatus.Text = UiTextFmt("var_status_reset", currentUiLang, d.Key, d.DefaultValue);
                 }
             };
             btnVarUnset.Click += delegate
@@ -7343,9 +7610,9 @@ public class CPHInline
                 {
                     CPH.UnsetGlobalVar(d.Key, d.Persisted);
                     refreshPluginVarsList(false);
-                    txtFooterStatus.Text = "🗑️ Variable gelöscht (Unset): " + d.Key;
+                    txtFooterStatus.Text = UiTextFmt("var_status_unset", currentUiLang, d.Key);
                 }
-                catch (Exception ex) { txtFooterStatus.Text = "⚠️ Unset fehlgeschlagen: " + SanitizeLogText(ex.Message); }
+                catch (Exception ex) { txtFooterStatus.Text = UiTextFmt("var_status_unset_err", currentUiLang, SanitizeLogText(ex.Message)); }
             };
             btnCustomVarApply.Click += delegate
             {
@@ -7356,13 +7623,24 @@ public class CPHInline
                 if (WriteLivePluginVariable(k, t, v, true, out err))
                 {
                     refreshPluginVarsList(true);
-                    txtFooterStatus.Text = "✅ Freie Variable live gesetzt: " + k + " (" + t + ") = " + v;
+                    txtFooterStatus.Text = UiTextFmt("var_status_custom_ok", currentUiLang, k, t, v);
                 }
                 else
                 {
                     txtFooterStatus.Text = "⚠️ " + err;
                 }
             };
+
+            applyGuiLanguage = delegate (string lang)
+            {
+                currentUiLang = ResolveGuiLanguage(lang);
+                ApplyGuiLanguageToTree(win, currentUiLang);
+                updateChannelUi();
+                rebuildPluginVarCategories();
+                refreshLiveStatus();
+            };
+            applyGuiLanguage(working.Language);
+            txtFooterStatus.Text = UiText("status_ready", currentUiLang);
 
             win.Show();
             Dispatcher.Run();
@@ -7880,7 +8158,7 @@ public class CPHInline
     <!-- HEADER -->
     <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgBar}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""18,10"">
       <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
-        <TextBlock Text=""🏆 Multirank Settings"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#F5F5FF"" VerticalAlignment=""Center""/>
+        <TextBlock Text=""🏆 Multirank Settings"" Tag=""i18n:hdr_title"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#F5F5FF"" VerticalAlignment=""Center""/>
         <Border Background=""#2E2248"" BorderBrush=""#6B3FA0"" BorderThickness=""1"" CornerRadius=""10"" Padding=""9,2"" Margin=""12,0,0,0"" VerticalAlignment=""Center"">
           <TextBlock x:Name=""TxtVerBadge"" Text=""v2.0.0-dev"" Foreground=""#C49BFF"" FontSize=""11"" FontWeight=""Bold""/>
         </Border>
@@ -7893,12 +8171,12 @@ public class CPHInline
     <!-- NAV TABS -->
     <Border DockPanel.Dock=""Top"" Background=""{StaticResource BgNav}"" BorderBrush=""{StaticResource BorderSubtle}"" BorderThickness=""0,0,0,1"" Padding=""12,0"">
       <StackPanel Orientation=""Horizontal"">
-        <Button x:Name=""NavBtn0"" Content=""1. Allgemein"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn1"" Content=""2. Rangsysteme"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn2"" Content=""3. Sprache &amp; Texte"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn3"" Content=""4. Update &amp; Kanal"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn4"" Content=""5. System &amp; Status"" Style=""{StaticResource NavButton}""/>
-        <Button x:Name=""NavBtn5"" Content=""6. Changelog"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn0"" Content=""1. Allgemein"" Tag=""i18n:nav_0"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn1"" Content=""2. Rangsysteme"" Tag=""i18n:nav_1"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn2"" Content=""3. Sprache &amp; Texte"" Tag=""i18n:nav_2"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn3"" Content=""4. Update &amp; Kanal"" Tag=""i18n:nav_3"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn4"" Content=""5. System &amp; Status"" Tag=""i18n:nav_4"" Style=""{StaticResource NavButton}""/>
+        <Button x:Name=""NavBtn5"" Content=""6. Changelog"" Tag=""i18n:nav_5"" Style=""{StaticResource NavButton}""/>
       </StackPanel>
     </Border>
 
@@ -7911,9 +8189,9 @@ public class CPHInline
         </Grid.ColumnDefinitions>
         <TextBlock x:Name=""TxtFooterStatus"" Text=""Bereit."" Foreground=""#9A9AB0"" VerticalAlignment=""Center"" FontSize=""12""/>
         <StackPanel Grid.Column=""1"" Orientation=""Horizontal"">
-          <Button x:Name=""BtnDefaults"" Content=""↺ Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
-          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
-          <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}""/>
+          <Button x:Name=""BtnDefaults"" Content=""↺ Standardwerte"" Tag=""i18n:btn_defaults"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
+          <Button x:Name=""BtnCancel"" Content=""Schließen"" Tag=""i18n:btn_close"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+          <Button x:Name=""BtnSave"" Content=""💾 Speichern"" Tag=""i18n:btn_save"" Style=""{StaticResource PrimaryButton}"" MinWidth=""125""/>
         </StackPanel>
       </Grid>
     </Border>
@@ -7930,8 +8208,8 @@ public class CPHInline
 
         <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"" Padding=""12,8"">
           <StackPanel Orientation=""Horizontal"">
-            <Button x:Name=""Tab1SubBtn0"" Content=""⚙️ Allgemein"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""14,6""/>
-            <Button x:Name=""Tab1SubBtn1"" Content=""🔧 Erweitert (Variablen)"" Style=""{StaticResource DarkButton}"" Padding=""14,6""/>
+            <Button x:Name=""Tab1SubBtn0"" Content=""⚙️ Allgemein"" Tag=""i18n:subtab_general"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""14,6""/>
+            <Button x:Name=""Tab1SubBtn1"" Content=""🔧 Erweitert (Variablen)"" Tag=""i18n:subtab_vars"" Style=""{StaticResource DarkButton}"" Padding=""14,6""/>
           </StackPanel>
         </Border>
 
@@ -7945,30 +8223,30 @@ public class CPHInline
 
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
           <StackPanel>
-            <TextBlock Text=""⚙️ MULTIRANK GRUNDEINSTELLUNGEN"" Style=""{StaticResource CardTitleStyle}""/>
+            <TextBlock Text=""⚙️ MULTIRANK GRUNDEINSTELLUNGEN"" Tag=""i18n:t1_base_title"" Style=""{StaticResource CardTitleStyle}""/>
             <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
-            <CheckBox x:Name=""ChkSendChat"" Content=""Chat-Antworten aktivieren (multirankSendChatResponses)"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
+            <CheckBox x:Name=""ChkSendChat"" Content=""Chat-Antworten aktivieren (multirankSendChatResponses)"" Tag=""i18n:t1_chk_chat"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
 
-            <TextBlock Text=""Bot-Gruppe zum Ignorieren (multirankBotGroupName)"" Margin=""0,0,0,4""/>
+            <TextBlock Text=""Bot-Gruppe zum Ignorieren (multirankBotGroupName)"" Tag=""i18n:t1_bot_lbl"" Margin=""0,0,0,4""/>
             <TextBox x:Name=""TxtBotGroup"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
-            <TextBlock Text=""Streamer.bot User-Gruppe (z. B. Bots), deren Accounts keine WatchPoints erhalten und nicht im Leaderboard erscheinen."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,14""/>
+            <TextBlock Text=""Streamer.bot User-Gruppe (z. B. Bots), deren Accounts keine WatchPoints erhalten und nicht im Leaderboard erscheinen."" Tag=""i18n:t1_bot_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,14""/>
 
-            <TextBlock Text=""Benutzerdefinierter Export-/Backup-Ordner (optional)"" Margin=""0,0,0,4""/>
+            <TextBlock Text=""Benutzerdefinierter Export-/Backup-Ordner (optional)"" Tag=""i18n:t1_bkp_lbl"" Margin=""0,0,0,4""/>
             <TextBox x:Name=""TxtBackupFolder"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
-            <TextBlock Text=""Leer lassen für Standard: plugins\sbot_multirank\data\backups"" Style=""{StaticResource HintStyle}""/>
+            <TextBlock Text=""Leer lassen für Standard: plugins\sbot_multirank\data\backups"" Tag=""i18n:t1_bkp_hint"" Style=""{StaticResource HintStyle}""/>
           </StackPanel>
         </Border>
 
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <StackPanel>
-            <TextBlock Text=""🏆 RANGSYSTEME &amp; BEFEHLE"" Style=""{StaticResource CardTitleStyle}""/>
+            <TextBlock Text=""🏆 RANGSYSTEME &amp; BEFEHLE"" Tag=""i18n:t1_info_title"" Style=""{StaticResource CardTitleStyle}""/>
             <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
             <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
-              <TextBlock Text=""Multirank unterstützt beliebig viele parallele Rang- &amp; Punktesysteme (z. B. Giveaway, Zelda).&#10;&#10;Mit Multi-Abfragen (!top10 / !rank) lassen sich mehrere Systeme gleichzeitig über benannte Presets (Tab 2) oder das Argument rankSystemNames abfragen."" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              <TextBlock Text=""Multirank unterstützt beliebig viele parallele Rang- &amp; Punktesysteme (z. B. Giveaway, Zelda).&#10;&#10;Mit Multi-Abfragen (!top10 / !rank) lassen sich mehrere Systeme gleichzeitig über benannte Presets (Tab 2) oder das Argument rankSystemNames abfragen."" Tag=""i18n:t1_info_body"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
             </Border>
             <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
-              <TextBlock Text=""Broadcaster-Update-Befehle:&#10;• !multirankUpdate — Prüft auf neue Version&#10;• !multirankGetUpdate [full] [stable|dev] — Lädt update.sb / import.sb herunter"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
+              <TextBlock Text=""Broadcaster-Update-Befehle:&#10;• !multirankUpdate — Prüft auf neue Version&#10;• !multirankGetUpdate [full] [stable|dev] — Lädt update.sb / import.sb herunter"" Tag=""i18n:t1_upd_hint"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
             </Border>
           </StackPanel>
         </Border>
@@ -7991,8 +8269,8 @@ public class CPHInline
                 <ColumnDefinition Width=""Auto""/>
               </Grid.ColumnDefinitions>
               <ComboBox x:Name=""CmbVarCat"" Grid.Column=""0""/>
-              <TextBox x:Name=""TxtVarSearch"" Grid.Column=""2"" Style=""{StaticResource DarkTextBox}"" ToolTip=""Nach Variablenname oder Beschreibung filtern""/>
-              <Button x:Name=""BtnVarReload"" Grid.Column=""4"" Content=""🔄 Live laden"" Style=""{StaticResource PrimaryButton}"" Padding=""12,5""/>
+              <TextBox x:Name=""TxtVarSearch"" Grid.Column=""2"" Style=""{StaticResource DarkTextBox}"" Tag=""i18n:|tip:var_search_tip"" ToolTip=""Nach Variablenname oder Beschreibung filtern""/>
+              <Button x:Name=""BtnVarReload"" Grid.Column=""4"" Content=""🔄 Live laden"" Tag=""i18n:var_btn_reload"" Style=""{StaticResource PrimaryButton}"" Padding=""12,5""/>
             </Grid>
           </Border>
 
@@ -8005,7 +8283,7 @@ public class CPHInline
 
             <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"" Padding=""12,10"">
               <DockPanel LastChildFill=""True"">
-                <TextBlock DockPanel.Dock=""Top"" Text=""📋 STREAMER.BOT GLOBAL VARIABLES (LIVE)"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock DockPanel.Dock=""Top"" Text=""📋 STREAMER.BOT GLOBAL VARIABLES (LIVE)"" Tag=""i18n:var_list_title"" Style=""{StaticResource CardTitleStyle}""/>
                 <ListBox x:Name=""ListPluginVars"" Background=""#16161D"" BorderBrush=""#323242"" Foreground=""#ECECF4"" FontFamily=""Consolas"" FontSize=""12""/>
               </DockPanel>
             </Border>
@@ -8013,15 +8291,15 @@ public class CPHInline
             <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"" Padding=""12,10"">
               <DockPanel LastChildFill=""False"">
                 <StackPanel DockPanel.Dock=""Top"">
-                  <TextBlock Text=""✏️ WERT KORRIGIEREN / LIVE SETZEN"" Style=""{StaticResource CardTitleStyle}""/>
+                  <TextBlock Text=""✏️ WERT KORRIGIEREN / LIVE SETZEN"" Tag=""i18n:var_edit_title"" Style=""{StaticResource CardTitleStyle}""/>
                   <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
 
                   <TextBlock x:Name=""TxtVarSelKey"" Text=""—"" FontFamily=""Consolas"" FontSize=""13.5"" FontWeight=""Bold"" Foreground=""#C49BFF""/>
-                  <TextBlock x:Name=""TxtVarSelDesc"" Text=""Wähle links eine Variable aus."" Style=""{StaticResource HintStyle}"" Margin=""0,2,0,10""/>
+                  <TextBlock x:Name=""TxtVarSelDesc"" Text=""Wähle links eine Variable aus."" Tag=""i18n:var_select_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,2,0,10""/>
 
                   <!-- INT / LONG EDITOR -->
                   <StackPanel x:Name=""PnlVarEditInt"" Visibility=""Collapsed"" Margin=""0,0,0,10"">
-                    <TextBlock Text=""Ganzzahl-Wert:"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Ganzzahl-Wert:"" Tag=""i18n:var_int_lbl"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtVarIntVal"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" FontSize=""13""/>
                     <WrapPanel Margin=""0,6,0,0"">
                       <Button x:Name=""BtnVarMinus10"" Content=""-10"" Style=""{StaticResource DarkButton}"" Padding=""8,3"" Margin=""0,0,5,0""/>
@@ -8034,7 +8312,7 @@ public class CPHInline
 
                   <!-- BOOL EDITOR -->
                   <StackPanel x:Name=""PnlVarEditBool"" Visibility=""Collapsed"" Margin=""0,0,0,10"">
-                    <TextBlock Text=""Status (Boolean):"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
+                    <TextBlock Text=""Status (Boolean):"" Tag=""i18n:var_bool_lbl"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
                     <Grid>
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
                       <Button x:Name=""BtnVarBoolTrue"" Grid.Column=""0"" Content=""🟢 true"" Style=""{StaticResource GreenButton}"" Padding=""8,6""/>
@@ -8044,22 +8322,22 @@ public class CPHInline
 
                   <!-- STRING EDITOR -->
                   <StackPanel x:Name=""PnlVarEditStr"" Visibility=""Visible"" Margin=""0,0,0,10"">
-                    <TextBlock Text=""Text-Wert:"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Text-Wert:"" Tag=""i18n:var_str_lbl"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtVarStrVal"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" AcceptsReturn=""True"" TextWrapping=""Wrap"" Height=""66"" VerticalContentAlignment=""Top""/>
                   </StackPanel>
 
                   <Grid Margin=""0,2,0,0"">
                     <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""Auto""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
-                    <Button x:Name=""BtnVarApply"" Grid.Column=""0"" Content=""✅ Live setzen"" Style=""{StaticResource GreenButton}"" Padding=""10,6""/>
-                    <Button x:Name=""BtnVarReset"" Grid.Column=""2"" Content=""↺ Standard"" Style=""{StaticResource DarkButton}"" Padding=""10,6""/>
-                    <Button x:Name=""BtnVarUnset"" Grid.Column=""4"" Content=""🗑️"" Style=""{StaticResource DangerButton}"" Padding=""10,6"" ToolTip=""Variable in Streamer.bot löschen (Unset)""/>
+                    <Button x:Name=""BtnVarApply"" Grid.Column=""0"" Content=""✅ Live setzen"" Tag=""i18n:var_btn_apply"" Style=""{StaticResource GreenButton}"" Padding=""10,6""/>
+                    <Button x:Name=""BtnVarReset"" Grid.Column=""2"" Content=""↺ Standard"" Tag=""i18n:var_btn_reset"" Style=""{StaticResource DarkButton}"" Padding=""10,6""/>
+                    <Button x:Name=""BtnVarUnset"" Grid.Column=""4"" Content=""🗑️"" Tag=""i18n:|tip:var_unset_tip"" Style=""{StaticResource DangerButton}"" Padding=""10,6"" ToolTip=""Variable in Streamer.bot löschen (Unset)""/>
                   </Grid>
                 </StackPanel>
 
                 <!-- FREIE VARIABLE -->
                 <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,8"">
                   <StackPanel>
-                    <TextBlock Text=""➕ Freie Global-Variable setzen"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
+                    <TextBlock Text=""➕ Freie Global-Variable setzen"" Tag=""i18n:var_custom_title"" FontWeight=""Bold"" FontSize=""11.5"" Foreground=""#C4C4DC"" Margin=""0,0,0,6""/>
                     <Grid Margin=""0,0,0,6"">
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""82""/></Grid.ColumnDefinitions>
                       <TextBox x:Name=""TxtCustomVarKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas"" ToolTip=""Variablenname (z. B. sbot_multirank_custom)""/>
@@ -8068,7 +8346,7 @@ public class CPHInline
                     <Grid>
                       <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""6""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
                       <TextBox x:Name=""TxtCustomVarVal"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" FontFamily=""Consolas""/>
-                      <Button x:Name=""BtnCustomVarApply"" Grid.Column=""2"" Content=""Setzen"" Style=""{StaticResource PrimaryButton}"" Padding=""10,4""/>
+                      <Button x:Name=""BtnCustomVarApply"" Grid.Column=""2"" Content=""Setzen"" Tag=""i18n:var_custom_apply"" Style=""{StaticResource PrimaryButton}"" Padding=""10,4""/>
                     </Grid>
                   </StackPanel>
                 </Border>
@@ -8088,8 +8366,8 @@ public class CPHInline
 
         <Border Grid.Row=""0"" Background=""#191920"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""8"" Padding=""8,6"">
           <StackPanel Orientation=""Horizontal"">
-            <Button x:Name=""Tab2SubBtn0"" Content=""🏆 Rangsysteme"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""14,6""/>
-            <Button x:Name=""Tab2SubBtn1"" Content=""📋 Multi-Abfragen (!top10 / !rank)"" Style=""{StaticResource DarkButton}"" Padding=""14,6""/>
+            <Button x:Name=""Tab2SubBtn0"" Content=""🏆 Rangsysteme"" Tag=""i18n:t2_sub_ranks"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""14,6""/>
+            <Button x:Name=""Tab2SubBtn1"" Content=""📋 Multi-Abfragen (!top10 / !rank)"" Tag=""i18n:t2_sub_multi"" Style=""{StaticResource DarkButton}"" Padding=""14,6""/>
           </StackPanel>
         </Border>
 
@@ -8104,7 +8382,7 @@ public class CPHInline
           <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""True"">
               <StackPanel DockPanel.Dock=""Top"">
-                <TextBlock Text=""🏆 ERKANNTE RANGSYSTEME"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock Text=""🏆 ERKANNTE RANGSYSTEME"" Tag=""i18n:t2_detected_title"" Style=""{StaticResource CardTitleStyle}""/>
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
                 <Grid Margin=""0,0,0,8"">
                   <Grid.ColumnDefinitions>
@@ -8112,15 +8390,15 @@ public class CPHInline
                     <ColumnDefinition Width=""8""/>
                     <ColumnDefinition Width=""*""/>
                   </Grid.ColumnDefinitions>
-                  <Button x:Name=""BtnRankSysNew"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
-                  <Button x:Name=""BtnRankSysScan"" Grid.Column=""2"" Content=""🔄 Scannen"" Style=""{StaticResource DarkButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnRankSysNew"" Grid.Column=""0"" Content=""➕ Neu"" Tag=""i18n:t2_btn_new"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnRankSysScan"" Grid.Column=""2"" Content=""🔄 Scannen"" Tag=""i18n:t2_btn_scan"" Style=""{StaticResource DarkButton}"" Padding=""8,6""/>
                 </Grid>
               </StackPanel>
 
               <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,10,0,0"">
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,8""/>
-                <TextBlock Text=""🔍 SYSTEM SUCHEN / AUFNEHMEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0,0,0,4""/>
-                <TextBlock Text=""Prüft, ob ein System bereits in Streamer.bot existiert, und nimmt es in die Liste auf."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
+                <TextBlock Text=""🔍 SYSTEM SUCHEN / AUFNEHMEN"" Tag=""i18n:t2_discover_title"" Style=""{StaticResource CardTitleStyle}"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Prüft, ob ein System bereits in Streamer.bot existiert, und nimmt es in die Liste auf."" Tag=""i18n:t2_discover_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
                 <Grid>
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width=""*""/>
@@ -8128,7 +8406,7 @@ public class CPHInline
                     <ColumnDefinition Width=""Auto""/>
                   </Grid.ColumnDefinitions>
                   <TextBox x:Name=""TxtRankDiscover"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}""/>
-                  <Button x:Name=""BtnRankDiscover"" Grid.Column=""2"" Content=""Prüfen"" Style=""{StaticResource DarkButton}"" Padding=""10,6""/>
+                  <Button x:Name=""BtnRankDiscover"" Grid.Column=""2"" Content=""Prüfen"" Tag=""i18n:t2_btn_check"" Style=""{StaticResource DarkButton}"" Padding=""10,6""/>
                 </Grid>
               </StackPanel>
 
@@ -8144,7 +8422,7 @@ public class CPHInline
                     <ColumnDefinition Width=""*""/>
                     <ColumnDefinition Width=""Auto""/>
                   </Grid.ColumnDefinitions>
-                  <TextBlock Grid.Column=""0"" Text=""✨ RANGSYSTEM BEARBEITEN / NEU ERSTELLEN"" Style=""{StaticResource CardTitleStyle}"" Margin=""0""/>
+                  <TextBlock Grid.Column=""0"" Text=""✨ RANGSYSTEM BEARBEITEN / NEU ERSTELLEN"" Tag=""i18n:t2_edit_title"" Style=""{StaticResource CardTitleStyle}"" Margin=""0""/>
                   <TextBlock x:Name=""TxtRankSysStats"" Grid.Column=""1"" Text="""" Foreground=""#9A9AB0"" FontSize=""11.5"" VerticalAlignment=""Center""/>
                 </Grid>
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
@@ -8156,11 +8434,11 @@ public class CPHInline
                     <ColumnDefinition Width=""110""/>
                   </Grid.ColumnDefinitions>
                   <StackPanel Grid.Column=""0"">
-                    <TextBlock Text=""Rangsystem-Name (z. B. Potsgeworfen, Zelda, Saison1)"" FontSize=""12"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Rangsystem-Name (z. B. Potsgeworfen, Zelda, Saison1)"" Tag=""i18n:t2_sys_name_lbl"" FontSize=""12"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtRankSysName"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                   <StackPanel Grid.Column=""2"">
-                    <TextBlock Text=""Punkte/Tick"" FontSize=""12"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Punkte/Tick"" Tag=""i18n:t2_pts_tick_lbl"" FontSize=""12"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtRankTimerPts"" Style=""{StaticResource DarkTextBox}"" Text=""1""/>
                   </StackPanel>
                 </Grid>
@@ -8176,38 +8454,38 @@ public class CPHInline
                     <ColumnDefinition Width=""*""/>
                   </Grid.ColumnDefinitions>
                   <StackPanel Grid.Column=""0"">
-                    <TextBlock Text=""Rank-Command"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBlock Text=""Rank-Command"" Tag=""i18n:t2_cmd_rank"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
                     <TextBox x:Name=""TxtRankCmdRank"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                   <StackPanel Grid.Column=""2"">
-                    <TextBlock Text=""Top10-Command"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBlock Text=""Top10-Command"" Tag=""i18n:t2_cmd_lb"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
                     <TextBox x:Name=""TxtRankCmdLb"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                   <StackPanel Grid.Column=""4"">
-                    <TextBlock Text=""Add-Command (Mod)"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBlock Text=""Add-Command (Mod)"" Tag=""i18n:t2_cmd_add"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
                     <TextBox x:Name=""TxtRankCmdAdd"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                   <StackPanel Grid.Column=""6"">
-                    <TextBlock Text=""Set-Command (Mod)"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
+                    <TextBlock Text=""Set-Command (Mod)"" Tag=""i18n:t2_cmd_set"" FontSize=""11.5"" Foreground=""#B8B8CE"" Margin=""0,0,0,3""/>
                     <TextBox x:Name=""TxtRankCmdSet"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                 </Grid>
 
                 <StackPanel Orientation=""Horizontal"" Margin=""0,0,0,8"">
-                  <CheckBox x:Name=""ChkRankCmdsEnabled"" Content=""Commands beim Import aktivieren"" IsChecked=""True"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12"" Margin=""0,0,18,0""/>
-                  <CheckBox x:Name=""ChkRankIncludeTimer"" Content=""Watchtime-Timer-Action (Present Viewers) mit erzeugen"" IsChecked=""False"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
+                  <CheckBox x:Name=""ChkRankCmdsEnabled"" Content=""Commands beim Import aktivieren"" Tag=""i18n:t2_chk_cmds_en"" IsChecked=""True"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12"" Margin=""0,0,18,0""/>
+                  <CheckBox x:Name=""ChkRankIncludeTimer"" Content=""Watchtime-Timer-Action (Present Viewers) mit erzeugen"" Tag=""i18n:t2_chk_timer"" IsChecked=""False"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
                 </StackPanel>
 
-                <TextBlock Text=""Rang-Definitionen (eine Zeile pro Rang: Rangname;Punkte)"" FontSize=""12"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Rang-Definitionen (eine Zeile pro Rang: Rangname;Punkte)"" Tag=""i18n:t2_defs_lbl"" FontSize=""12"" Margin=""0,0,0,4""/>
               </StackPanel>
 
               <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,10,0,0"">
-                <TextBlock x:Name=""TxtRankActionStatus"" Text=""Erstellt die Gruppe [sbot_multirank] Multirank - &lt;Name&gt; inkl. addPoints(), setWatchPoints(), User-Rank, Leaderboard &amp; Admin-Actions als .sb-Paket."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,8""/>
+                <TextBlock x:Name=""TxtRankActionStatus"" Text=""Erstellt die Gruppe [sbot_multirank] Multirank - &lt;Name&gt; inkl. addPoints(), setWatchPoints(), User-Rank, Leaderboard &amp; Admin-Actions als .sb-Paket."" Tag=""i18n:t2_action_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,8""/>
                 <WrapPanel Orientation=""Horizontal"">
-                  <Button x:Name=""BtnRankSaveLive"" Content=""💾 Ränge live speichern"" Style=""{StaticResource GreenButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
-                  <Button x:Name=""BtnRankExportSb"" Content=""📦 .sb-Paket erstellen &amp; kopieren"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
-                  <Button x:Name=""BtnRankOpenExports"" Content=""📂 Exports-Ordner"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
-                  <Button x:Name=""BtnRankDelete"" Content=""🗑️ System löschen"" Style=""{StaticResource DangerButton}"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankSaveLive"" Content=""💾 Ränge live speichern"" Tag=""i18n:t2_btn_save_live"" Style=""{StaticResource GreenButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankExportSb"" Content=""📦 .sb-Paket erstellen &amp; kopieren"" Tag=""i18n:t2_btn_export_sb"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankOpenExports"" Content=""📂 Exports-Ordner"" Tag=""i18n:t2_btn_exports_dir"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" Padding=""12,7""/>
+                  <Button x:Name=""BtnRankDelete"" Content=""🗑️ System löschen"" Tag=""i18n:t2_btn_delete_sys"" Style=""{StaticResource DangerButton}"" Padding=""12,7""/>
                 </WrapPanel>
               </StackPanel>
 
@@ -8227,7 +8505,7 @@ public class CPHInline
           <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""True"">
               <StackPanel DockPanel.Dock=""Top"">
-                <TextBlock Text=""📋 MULTI-ABFRAGE-PRESETS"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock Text=""📋 MULTI-ABFRAGE-PRESETS"" Tag=""i18n:t2_multi_title"" Style=""{StaticResource CardTitleStyle}""/>
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
                 <Grid Margin=""0,0,0,10"">
                   <Grid.ColumnDefinitions>
@@ -8235,17 +8513,17 @@ public class CPHInline
                     <ColumnDefinition Width=""8""/>
                     <ColumnDefinition Width=""*""/>
                   </Grid.ColumnDefinitions>
-                  <Button x:Name=""BtnMultiAdd"" Grid.Column=""0"" Content=""➕ Neu"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
-                  <Button x:Name=""BtnMultiDelete"" Grid.Column=""2"" Content=""🗑️ Löschen"" Style=""{StaticResource DangerButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnMultiAdd"" Grid.Column=""0"" Content=""➕ Neu"" Tag=""i18n:t2_btn_new"" Style=""{StaticResource PrimaryButton}"" Padding=""8,6""/>
+                  <Button x:Name=""BtnMultiDelete"" Grid.Column=""2"" Content=""🗑️ Löschen"" Tag=""i18n:t2_btn_del"" Style=""{StaticResource DangerButton}"" Padding=""8,6""/>
                 </Grid>
               </StackPanel>
 
               <StackPanel DockPanel.Dock=""Bottom"" Margin=""0,12,0,0"">
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
-                <TextBlock Text=""⚙️ GLOBALE MULTI-DEFAULTS"" Style=""{StaticResource CardTitleStyle}""/>
-                <TextBlock Text=""Standard-Pause zwischen Nachrichten (ms)"" FontSize=""12"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""⚙️ GLOBALE MULTI-DEFAULTS"" Tag=""i18n:t2_multi_def_title"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock Text=""Standard-Pause zwischen Nachrichten (ms)"" Tag=""i18n:t2_multi_def_delay"" FontSize=""12"" Margin=""0,0,0,4""/>
                 <TextBox x:Name=""TxtMultiDefaultDelay"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
-                <CheckBox x:Name=""ChkMultiDefaultSkipEmpty"" Content=""Leere Systeme standardmäßig überspringen"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
+                <CheckBox x:Name=""ChkMultiDefaultSkipEmpty"" Content=""Leere Systeme standardmäßig überspringen"" Tag=""i18n:t2_multi_def_skip"" Style=""{StaticResource DarkCheckBox}"" FontSize=""12""/>
               </StackPanel>
 
               <ListBox x:Name=""LstMultiPresets"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
@@ -8255,15 +8533,15 @@ public class CPHInline
           <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
             <DockPanel LastChildFill=""False"">
               <StackPanel DockPanel.Dock=""Top"">
-                <TextBlock Text=""✏️ PRESET-KONFIGURATION (!top10 / !rank)"" Style=""{StaticResource CardTitleStyle}""/>
+                <TextBlock Text=""✏️ PRESET-KONFIGURATION (!top10 / !rank)"" Tag=""i18n:t2_preset_title"" Style=""{StaticResource CardTitleStyle}""/>
                 <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
-                <TextBlock Text=""Preset-Name (für Action-Argument multiPreset)"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Preset-Name (für Action-Argument multiPreset)"" Tag=""i18n:t2_preset_name"" Margin=""0,0,0,4""/>
                 <TextBox x:Name=""TxtMultiName"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
 
-                <TextBlock Text=""Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)"" Margin=""0,0,0,4""/>
+                <TextBlock Text=""Rangsysteme (kommagetrennt, in Ausgabereihenfolge, max. 10)"" Tag=""i18n:t2_preset_sys"" Margin=""0,0,0,4""/>
                 <TextBox x:Name=""TxtMultiSystems"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,4""/>
-                <TextBlock Text=""Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,12""/>
+                <TextBlock Text=""Beispiel: Zelda, Giveaway — gibt nacheinander erst Zelda, dann Giveaway aus."" Tag=""i18n:t2_preset_sys_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,12""/>
 
                 <Grid Margin=""0,0,0,12"">
                   <Grid.ColumnDefinitions>
@@ -8272,17 +8550,17 @@ public class CPHInline
                     <ColumnDefinition Width=""*""/>
                   </Grid.ColumnDefinitions>
                   <StackPanel Grid.Column=""0"">
-                    <TextBlock Text=""Top-Plätze für Leaderboard (1–25)"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Top-Plätze für Leaderboard (1–25)"" Tag=""i18n:t2_preset_top"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtMultiTopPlaces"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                   <StackPanel Grid.Column=""2"">
-                    <TextBlock Text=""Pause zwischen Chat-Nachrichten (0–5000 ms)"" Margin=""0,0,0,4""/>
+                    <TextBlock Text=""Pause zwischen Chat-Nachrichten (0–5000 ms)"" Tag=""i18n:t2_preset_delay"" Margin=""0,0,0,4""/>
                     <TextBox x:Name=""TxtMultiDelayMs"" Style=""{StaticResource DarkTextBox}""/>
                   </StackPanel>
                 </Grid>
 
-                <CheckBox x:Name=""ChkMultiSkipEmpty"" Content=""Leere / nicht initialisierte Systeme im Chat überspringen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
-                <CheckBox x:Name=""ChkMultiSendChat"" Content=""Chat-Ausgabe für dieses Preset aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
+                <CheckBox x:Name=""ChkMultiSkipEmpty"" Content=""Leere / nicht initialisierte Systeme im Chat überspringen"" Tag=""i18n:t2_preset_skip"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
+                <CheckBox x:Name=""ChkMultiSendChat"" Content=""Chat-Ausgabe für dieses Preset aktivieren"" Tag=""i18n:t2_preset_chat"" Style=""{StaticResource DarkCheckBox}""/>
               </StackPanel>
 
               <Border DockPanel.Dock=""Bottom"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"">
@@ -8304,10 +8582,10 @@ public class CPHInline
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""True"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""🌍 SPRACHE"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""🌍 SPRACHE"" Tag=""i18n:lang_title"" Style=""{StaticResource CardTitleStyle}""/>
               <ComboBox x:Name=""CmbLang"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnCopyTemplate"" Content=""📋 Vorlage in Custom kopieren"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,12""/>
-              <TextBlock Text=""NACHRICHTEN-SCHLÜSSEL"" Style=""{StaticResource CardTitleStyle}""/>
+              <Button x:Name=""BtnCopyTemplate"" Content=""📋 Vorlage in Custom kopieren"" Tag=""i18n:lang_btn_tpl"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,12""/>
+              <TextBlock Text=""NACHRICHTEN-SCHLÜSSEL"" Tag=""i18n:lang_keys_title"" Style=""{StaticResource CardTitleStyle}""/>
             </StackPanel>
             <ListBox x:Name=""LstMsgKeys"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" Padding=""4""/>
           </DockPanel>
@@ -8316,12 +8594,12 @@ public class CPHInline
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""True"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""✏️ TEXT-EDITOR &amp; PLATZHALTER"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""✏️ TEXT-EDITOR &amp; PLATZHALTER"" Tag=""i18n:lang_editor_title"" Style=""{StaticResource CardTitleStyle}""/>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
               <TextBox x:Name=""TxtMsgEditor"" Style=""{StaticResource DarkTextBox}"" Height=""80"" TextWrapping=""Wrap"" AcceptsReturn=""False"" VerticalContentAlignment=""Top"" Margin=""0,0,0,10""/>
-              <TextBlock Text=""Klicke auf einen Platzhalter zum Einfügen (im custom-Modus):"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
+              <TextBlock Text=""Klicke auf einen Platzhalter zum Einfügen (im custom-Modus):"" Tag=""i18n:lang_tokens_hint"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
               <WrapPanel x:Name=""PnlTokens"" Margin=""0,0,0,12""/>
-              <TextBlock Text=""💬 LIVE-CHAT-VORSCHAU"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""💬 LIVE-CHAT-VORSCHAU"" Tag=""i18n:lang_preview_title"" Style=""{StaticResource CardTitleStyle}""/>
             </StackPanel>
             <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" VerticalAlignment=""Top"">
               <TextBlock x:Name=""TxtMsgPreview"" Foreground=""#F0F0F8"" FontSize=""12.5"" TextWrapping=""Wrap""/>
@@ -8340,34 +8618,34 @@ public class CPHInline
 
         <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
           <StackPanel>
-            <TextBlock Text=""📡 UPDATE-KANAL &amp; AUTOMATIK"" Style=""{StaticResource CardTitleStyle}""/>
+            <TextBlock Text=""📡 UPDATE-KANAL &amp; AUTOMATIK"" Tag=""i18n:upd_chan_title"" Style=""{StaticResource CardTitleStyle}""/>
             <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
             <Border x:Name=""BdChanStable"" Background=""#17171E"" BorderBrush=""#9146FF"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,10"">
               <StackPanel>
-                <RadioButton x:Name=""RbChanStable"" GroupName=""UpdChan"" Content=""📦 Stable (GitHub-Releases)"" Style=""{StaticResource DarkRadio}""/>
-                <TextBlock Text=""Stabile Releases von main."" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/>
+                <RadioButton x:Name=""RbChanStable"" GroupName=""UpdChan"" Content=""📦 Stable (GitHub-Releases)"" Tag=""i18n:upd_stable_radio"" Style=""{StaticResource DarkRadio}""/>
+                <TextBlock Text=""Stabile Releases von main."" Tag=""i18n:upd_stable_hint"" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/>
               </StackPanel>
             </Border>
 
             <Border x:Name=""BdChanDev"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
               <StackPanel>
-                <RadioButton x:Name=""RbChanDev"" GroupName=""UpdChan"" Content=""🧪 Dev / Beta (dev-Branch)"" Style=""{StaticResource DarkRadio}""/>
-                <TextBlock Text=""Neueste Builds direkt vom dev-Branch."" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/>
+                <RadioButton x:Name=""RbChanDev"" GroupName=""UpdChan"" Content=""🧪 Dev / Beta (dev-Branch)"" Tag=""i18n:upd_dev_radio"" Style=""{StaticResource DarkRadio}""/>
+                <TextBlock Text=""Neueste Builds direkt vom dev-Branch."" Tag=""i18n:upd_dev_hint"" Style=""{StaticResource HintStyle}"" Margin=""24,4,0,0""/>
               </StackPanel>
             </Border>
 
-            <CheckBox x:Name=""ChkAutoUpd"" Content=""Automatisch auf Updates prüfen (alle 24h)"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,10""/>
-            <CheckBox x:Name=""ChkNotifyChat"" Content=""Bei neuem Update im Twitch-Chat benachrichtigen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
+            <CheckBox x:Name=""ChkAutoUpd"" Content=""Automatisch auf Updates prüfen (alle 24h)"" Tag=""i18n:upd_auto_chk"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,10""/>
+            <CheckBox x:Name=""ChkNotifyChat"" Content=""Bei neuem Update im Twitch-Chat benachrichtigen"" Tag=""i18n:upd_notify_chk"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
 
             <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
-            <TextBlock Text=""🔑 GITHUB-TOKEN (OPTIONAL, DPAPI-VERSCHLÜSSELT)"" Style=""{StaticResource CardTitleStyle}""/>
+            <TextBlock Text=""🔑 GITHUB-TOKEN (OPTIONAL, DPAPI-VERSCHLÜSSELT)"" Tag=""i18n:upd_tok_title"" Style=""{StaticResource CardTitleStyle}""/>
             <TextBlock x:Name=""TxtTokenStatus"" Text=""Status: wird geprüft..."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,6""/>
             <PasswordBox x:Name=""PwdGitHubToken"" Background=""#17171E"" Foreground=""#F0F0F8"" BorderBrush=""#3A3A4C"" BorderThickness=""1"" Padding=""8,5"" CaretBrush=""#F0F0F8"" Margin=""0,0,0,8""/>
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/><ColumnDefinition Width=""8""/><ColumnDefinition Width=""Auto""/></Grid.ColumnDefinitions>
-              <Button x:Name=""BtnSaveToken"" Grid.Column=""0"" Content=""🔒 Token verschlüsselt speichern"" Style=""{StaticResource DarkButton}""/>
-              <Button x:Name=""BtnClearToken"" Grid.Column=""2"" Content=""🗑️ Entfernen"" Style=""{StaticResource DangerButton}""/>
+              <Button x:Name=""BtnSaveToken"" Grid.Column=""0"" Content=""🔒 Token verschlüsselt speichern"" Tag=""i18n:upd_tok_save"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnClearToken"" Grid.Column=""2"" Content=""🗑️ Entfernen"" Tag=""i18n:upd_tok_clear"" Style=""{StaticResource DangerButton}""/>
             </Grid>
           </StackPanel>
         </Border>
@@ -8375,22 +8653,22 @@ public class CPHInline
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""False"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""🚀 UPDATE-STEUERUNG"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""🚀 UPDATE-STEUERUNG"" Tag=""i18n:upd_ctrl_title"" Style=""{StaticResource CardTitleStyle}""/>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
               <Border x:Name=""BdUpdBanner"" Background=""#2E2414"" BorderBrush=""#F59E0B"" BorderThickness=""1.5"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,12"">
                 <StackPanel>
-                  <TextBlock Text=""Installierte Version:"" Style=""{StaticResource HintStyle}""/>
+                  <TextBlock Text=""Installierte Version:"" Tag=""i18n:upd_installed_lbl"" Style=""{StaticResource HintStyle}""/>
                   <TextBlock x:Name=""TxtUpdBannerVer"" Text=""v2.0.0-dev (STABLE)"" FontSize=""15"" FontWeight=""Bold"" Foreground=""#FCD34D"" Margin=""0,2,0,2""/>
                   <TextBlock x:Name=""TxtUpdBannerRemote"" Text=""Remote-Version: wird geprüft..."" Foreground=""#FCD34D"" FontSize=""12"" Margin=""0,0,0,2""/>
                   <TextBlock x:Name=""TxtUpdBannerStatus"" Text=""Automatischer Abgleich mit GitHub läuft..."" Foreground=""#FDE68A"" FontSize=""12"" TextWrapping=""Wrap""/>
                 </StackPanel>
               </Border>
 
-              <Button x:Name=""BtnCheckNow"" Content=""🔍 Jetzt auf Updates prüfen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnDlUpdate"" Content=""⬇️ Update herunterladen (update.sb)"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnRollback"" Content=""⏪ Rollback auf letztes Stable-Release"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,8""/>
-              <Button x:Name=""BtnOpenUpdDir"" Content=""📂 Update-Ordner öffnen"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnCheckNow"" Content=""🔍 Jetzt auf Updates prüfen"" Tag=""i18n:upd_btn_check"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnDlUpdate"" Content=""⬇️ Update herunterladen (update.sb)"" Tag=""i18n:upd_btn_dl"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnRollback"" Content=""⏪ Rollback auf letztes Stable-Release"" Tag=""i18n:upd_btn_rb"" Style=""{StaticResource AmberButton}"" Margin=""0,0,0,8""/>
+              <Button x:Name=""BtnOpenUpdDir"" Content=""📂 Update-Ordner öffnen"" Tag=""i18n:upd_btn_open"" Style=""{StaticResource DarkButton}""/>
             </StackPanel>
 
             <TextBlock DockPanel.Dock=""Bottom"" Text=""Ablage: plugins\sbot_multirank\updates\&lt;ver|dev-sha&gt;\update.sb"" Style=""{StaticResource HintStyle}""/>
@@ -8416,7 +8694,7 @@ public class CPHInline
           <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"">
             <StackPanel>
               <DockPanel Margin=""0,0,0,8"">
-                <TextBlock Text=""📡 LIVE-STATUS"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
+                <TextBlock Text=""📡 LIVE-STATUS"" Tag=""i18n:sys_live_title"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
                 <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"" VerticalAlignment=""Center"">
                   <Ellipse x:Name=""EllLiveDot"" Width=""8"" Height=""8"" Fill=""#22C55E"" Margin=""0,0,6,0""/>
                   <TextBlock x:Name=""TxtLiveBadge"" Text=""BEREIT"" Foreground=""#4ADE80"" FontSize=""11.5"" FontWeight=""Bold""/>
@@ -8432,8 +8710,8 @@ public class CPHInline
           <Border Grid.Row=""2"" Background=""#23232D"" BorderBrush=""#6B2A34"" BorderThickness=""1"" CornerRadius=""8"" Padding=""16,14"">
             <DockPanel LastChildFill=""False"">
               <StackPanel DockPanel.Dock=""Top"">
-                <TextBlock Text=""⚠️ RANGSYSTEM ZURÜCKSETZEN"" Foreground=""#F87171"" FontWeight=""Bold"" FontSize=""12.5"" Margin=""0,0,0,8""/>
-                <TextBlock Text=""Rangsystem auswählen oder eingeben:"" FontSize=""12"" Margin=""0,0,0,6""/>
+                <TextBlock Text=""⚠️ RANGSYSTEM ZURÜCKSETZEN"" Tag=""i18n:sys_reset_title"" Foreground=""#F87171"" FontWeight=""Bold"" FontSize=""12.5"" Margin=""0,0,0,8""/>
+                <TextBlock Text=""Rangsystem auswählen oder eingeben:"" Tag=""i18n:sys_reset_lbl"" FontSize=""12"" Margin=""0,0,0,6""/>
                 <Grid Margin=""0,0,0,8"">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width=""*""/>
@@ -8441,7 +8719,7 @@ public class CPHInline
                     <ColumnDefinition Width=""Auto""/>
                   </Grid.ColumnDefinitions>
                   <ComboBox x:Name=""CmbResetSystem"" Grid.Column=""0""/>
-                  <Button x:Name=""BtnResetRefresh"" Grid.Column=""2"" Content=""🔄"" Style=""{StaticResource DarkButton}"" Padding=""10,6"" ToolTip=""Rangsystem-Liste aktualisieren""/>
+                  <Button x:Name=""BtnResetRefresh"" Grid.Column=""2"" Content=""🔄"" Tag=""i18n:|tip:sys_reset_tip"" Style=""{StaticResource DarkButton}"" Padding=""10,6"" ToolTip=""Rangsystem-Liste aktualisieren""/>
                 </Grid>
                 <TextBox x:Name=""TxtResetCustomSystem"" Style=""{StaticResource DarkTextBox}"" Visibility=""Collapsed"" Margin=""0,0,0,8""/>
                 <Border x:Name=""BdResetInfo"" Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""10,6"" Margin=""0,0,0,6"">
@@ -8449,7 +8727,7 @@ public class CPHInline
                 </Border>
                 <TextBlock Text=""Chat: !resetRank &lt;System&gt; → !resetRank confirm"" Style=""{StaticResource HintStyle}"" TextAlignment=""Center""/>
               </StackPanel>
-              <Button x:Name=""BtnResetSystem"" DockPanel.Dock=""Bottom"" Content=""🗑️ Rangsystem zurücksetzen"" Style=""{StaticResource DangerButton}"" Margin=""0,8,0,0""/>
+              <Button x:Name=""BtnResetSystem"" DockPanel.Dock=""Bottom"" Content=""🗑️ Rangsystem zurücksetzen"" Tag=""i18n:sys_reset_btn"" Style=""{StaticResource DangerButton}"" Margin=""0,8,0,0""/>
             </DockPanel>
           </Border>
         </Grid>
@@ -8457,10 +8735,10 @@ public class CPHInline
         <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
           <DockPanel LastChildFill=""False"">
             <StackPanel DockPanel.Dock=""Top"">
-              <TextBlock Text=""🛠️ DIAGNOSE, DEBUG &amp; ABLAGE"" Style=""{StaticResource CardTitleStyle}""/>
+              <TextBlock Text=""🛠️ DIAGNOSE, DEBUG &amp; ABLAGE"" Tag=""i18n:sys_diag_title"" Style=""{StaticResource CardTitleStyle}""/>
               <Border Height=""1"" Background=""#30303E"" Margin=""0,0,0,12""/>
 
-              <CheckBox x:Name=""ChkDebug"" Content=""Erweitertes Debug-Logging im Streamer.bot-Log aktivieren"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
+              <CheckBox x:Name=""ChkDebug"" Content=""Erweitertes Debug-Logging im Streamer.bot-Log aktivieren"" Tag=""i18n:sys_debug_chk"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,14""/>
 
               <Border Background=""#17171E"" BorderBrush=""#3E3E54"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,0,0,14"">
                 <TextBlock Text=""💾 Einheitliche Plugin-Ablagestruktur:&#10;• settings.json: plugins\sbot_multirank\data\settings.json&#10;• Auto-Backups: plugins\sbot_multirank\data\backups\ (letzte 10)&#10;• GitHub Token: plugins\sbot_multirank\data\github_token.txt&#10;• Updates: plugins\sbot_multirank\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource HintStyle}"" LineHeight=""18""/>
@@ -8470,13 +8748,13 @@ public class CPHInline
             <StackPanel DockPanel.Dock=""Bottom"">
               <Grid Margin=""0,0,0,8"">
                 <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/> <ColumnDefinition Width=""10""/> <ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
-                <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📂 Plugin-Ordner"" Style=""{StaticResource DarkButton}""/>
-                <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""📁 Data-Ordner"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnOpenPluginDir"" Grid.Column=""0"" Content=""📂 Plugin-Ordner"" Tag=""i18n:sys_btn_plugin_dir"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnOpenDataDir"" Grid.Column=""2"" Content=""📁 Data-Ordner"" Tag=""i18n:sys_btn_data_dir"" Style=""{StaticResource DarkButton}""/>
               </Grid>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width=""*""/> <ColumnDefinition Width=""10""/> <ColumnDefinition Width=""*""/></Grid.ColumnDefinitions>
-                <Button x:Name=""BtnOpenBackupsDir"" Grid.Column=""0"" Content=""🗂️ Backups-Ordner"" Style=""{StaticResource DarkButton}""/>
-                <Button x:Name=""BtnMigrate"" Grid.Column=""2"" Content=""📋 Legacy-Migration"" Style=""{StaticResource AmberButton}""/>
+                <Button x:Name=""BtnOpenBackupsDir"" Grid.Column=""0"" Content=""🗂️ Backups-Ordner"" Tag=""i18n:sys_btn_backups_dir"" Style=""{StaticResource DarkButton}""/>
+                <Button x:Name=""BtnMigrate"" Grid.Column=""2"" Content=""📋 Legacy-Migration"" Tag=""i18n:sys_btn_migrate"" Style=""{StaticResource AmberButton}""/>
               </Grid>
             </StackPanel>
           </DockPanel>
@@ -8488,15 +8766,15 @@ public class CPHInline
         <DockPanel LastChildFill=""True"">
           <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,10"">
             <StackPanel Orientation=""Horizontal"">
-              <Button x:Name=""BtnClDev"" Content=""🧪 Dev-Commits"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-              <Button x:Name=""BtnClRel"" Content=""📦 Releases"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnClDev"" Content=""🧪 Dev-Commits"" Tag=""i18n:chg_btn_dev"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+              <Button x:Name=""BtnClRel"" Content=""📦 Releases"" Tag=""i18n:chg_btn_stable"" Style=""{StaticResource DarkButton}""/>
             </StackPanel>
             <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
-              <Button x:Name=""BtnClRefresh"" Content=""🔄 Aktualisieren"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-              <Button x:Name=""BtnClOpenGitHub"" Content=""↗ Auf GitHub öffnen"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnClRefresh"" Content=""🔄 Aktualisieren"" Tag=""i18n:chg_btn_refresh"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+              <Button x:Name=""BtnClOpenGitHub"" Content=""↗ Auf GitHub öffnen"" Tag=""i18n:chg_btn_github"" Style=""{StaticResource DarkButton}""/>
             </StackPanel>
           </DockPanel>
-          <TextBlock x:Name=""TxtChangelogMeta"" DockPanel.Dock=""Top"" Text=""Klicke auf „Aktualisieren“, um den Verlauf von GitHub zu laden."" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,10""/>
+          <TextBlock x:Name=""TxtChangelogMeta"" DockPanel.Dock=""Top"" Text=""Klicke auf „Aktualisieren“, um den Verlauf von GitHub zu laden."" Tag=""i18n:chg_meta_init"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,10""/>
           <ScrollViewer VerticalScrollBarVisibility=""Auto"">
             <StackPanel x:Name=""PnlChangelogList"" Margin=""0,0,4,0""/>
           </ScrollViewer>
