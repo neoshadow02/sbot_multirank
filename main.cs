@@ -7165,16 +7165,27 @@ public class CPHInline
             Action<string, List<ChangelogEntry>, string> renderChangelog = delegate (string mode, List<ChangelogEntry> entries, string err)
             {
                 pnlChangelogList.Children.Clear();
-                string srcLabel = mode == "releases" ? "GitHub Releases" : "GitHub Dev-Commits";
+                bool isDevMode = !string.Equals(mode, "releases", StringComparison.OrdinalIgnoreCase);
+                string srcLabel = isDevMode
+                    ? (GitHubRepoOwner + "/" + GitHubRepoName + " (Branch: dev)")
+                    : (GitHubRepoOwner + "/" + GitHubRepoName + " (Releases)");
                 if (!string.IsNullOrEmpty(err))
                 {
                     txtChangelogMeta.Text = "Quelle: " + srcLabel + "  •  Fehler beim Laden";
-                    pnlChangelogList.Children.Add(new TextBlock
+                    pnlChangelogList.Children.Add(new Border
                     {
-                        Text = "Changelog konnte nicht geladen werden: " + err,
-                        Foreground = BrushFromHex("#F87171"),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(4)
+                        Background = BrushFromHex("#36191F"),
+                        BorderBrush = BrushFromHex("#8E2A36"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(6),
+                        Padding = new Thickness(12, 10, 12, 10),
+                        Child = new TextBlock
+                        {
+                            Text = "Changelog konnte nicht geladen werden: " + err,
+                            Foreground = BrushFromHex("#FFB4B4"),
+                            TextWrapping = TextWrapping.Wrap,
+                            FontSize = 12.5
+                        }
                     });
                     return;
                 }
@@ -7184,59 +7195,122 @@ public class CPHInline
                     return;
                 }
 
-                txtChangelogMeta.Text = "Quelle: " + srcLabel + "  •  " + entries.Count + " Einträge";
+                txtChangelogMeta.Text = "Quelle: " + srcLabel + "  •  " + entries.Count + " Einträge  •  Stand: " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
                 for (int i = 0; i < entries.Count; i++)
                 {
                     ChangelogEntry e = entries[i];
-                    var card = new Border
+                    string entryUrl = e.Url;
+                    string badgeText = (e.TypeBadge ?? "COMMIT").ToUpperInvariant();
+                    Brush bBg = BrushFromHex("#2A2A38");
+                    Brush bBd = BrushFromHex("#4E4E66");
+                    Brush bFg = BrushFromHex("#C8C8DA");
+                    if (badgeText == "FIX")
                     {
-                        Background = BrushFromHex("#17171E"),
-                        BorderBrush = BrushFromHex("#323242"),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(6),
-                        Padding = new Thickness(10, 8, 10, 8),
-                        Margin = new Thickness(0, 0, 0, 8)
-                    };
-                    var dp = new DockPanel();
+                        bBg = BrushFromHex("#143222");
+                        bBd = BrushFromHex("#22C55E");
+                        bFg = BrushFromHex("#4ADE80");
+                    }
+                    else if (badgeText == "FEAT")
+                    {
+                        bBg = BrushFromHex("#2E2248");
+                        bBd = BrushFromHex("#9146FF");
+                        bFg = BrushFromHex("#C49BFF");
+                    }
+                    else if (badgeText == "RELEASE")
+                    {
+                        bBg = BrushFromHex("#3A2B12");
+                        bBd = BrushFromHex("#B47409");
+                        bFg = BrushFromHex("#FBBF24");
+                    }
+                    else if (badgeText == "IMPROVE")
+                    {
+                        bBg = BrushFromHex("#122E38");
+                        bBd = BrushFromHex("#38BDF8");
+                        bFg = BrushFromHex("#7DD3FC");
+                    }
 
+                    var headerDock = new DockPanel { LastChildFill = true };
                     var openBtn = new Button
                     {
                         Content = "↗ GitHub",
-                        Background = BrushFromHex("#252534"),
-                        Foreground = BrushFromHex("#C49BFF"),
-                        BorderBrush = BrushFromHex("#3A3A50"),
+                        Background = BrushFromHex("#22222E"),
+                        Foreground = BrushFromHex("#B9B9D2"),
+                        BorderBrush = BrushFromHex("#3E3E54"),
                         BorderThickness = new Thickness(1),
-                        Padding = new Thickness(8, 3, 8, 3),
+                        Padding = new Thickness(8, 2, 8, 2),
                         FontSize = 11,
                         Cursor = System.Windows.Input.Cursors.Hand,
                         VerticalAlignment = VerticalAlignment.Center
                     };
-                    string entryUrl = e.Url;
                     openBtn.Click += delegate
                     {
                         try { Process.Start(new ProcessStartInfo(entryUrl) { UseShellExecute = true }); } catch { }
                     };
                     DockPanel.SetDock(openBtn, Dock.Right);
-                    dp.Children.Add(openBtn);
+                    headerDock.Children.Add(openBtn);
 
-                    var left = new StackPanel();
-                    var topRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 3) };
-                    var badgeBd = new Border
+                    var leftMeta = new StackPanel
                     {
-                        Background = BrushFromHex(e.BadgeBg),
+                        Orientation = Orientation.Horizontal,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    leftMeta.Children.Add(new Border
+                    {
+                        Background = bBg,
+                        BorderBrush = bBd,
+                        BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(4),
                         Padding = new Thickness(6, 1, 6, 1),
-                        Margin = new Thickness(0, 0, 8, 0)
-                    };
-                    badgeBd.Child = new TextBlock { Text = e.TypeBadge, Foreground = BrushFromHex(e.BadgeFg), FontSize = 10.5, FontWeight = FontWeights.Bold };
-                    topRow.Children.Add(badgeBd);
-                    topRow.Children.Add(new TextBlock { Text = e.TagOrSha, Foreground = BrushFromHex("#9A9AB0"), FontFamily = new FontFamily("Consolas"), FontSize = 11, Margin = new Thickness(0, 1, 8, 0) });
-                    topRow.Children.Add(new TextBlock { Text = e.DateText, Foreground = BrushFromHex("#7A7A90"), FontSize = 11, Margin = new Thickness(0, 1, 0, 0) });
-                    left.Children.Add(topRow);
-                    left.Children.Add(new TextBlock { Text = e.Title, Foreground = BrushFromHex("#F0F0F8"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap });
-                    dp.Children.Add(left);
+                        Margin = new Thickness(0, 0, 8, 0),
+                        Child = new TextBlock { Text = badgeText, Foreground = bFg, FontSize = 10.5, FontWeight = FontWeights.Bold }
+                    });
+                    if (!string.IsNullOrEmpty(e.TagOrSha))
+                    {
+                        leftMeta.Children.Add(new TextBlock
+                        {
+                            Text = e.TagOrSha,
+                            Foreground = BrushFromHex("#A970FF"),
+                            FontFamily = new FontFamily("Consolas"),
+                            FontSize = 11.5,
+                            FontWeight = FontWeights.Bold,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(0, 0, 10, 0)
+                        });
+                    }
+                    if (!string.IsNullOrEmpty(e.DateText))
+                    {
+                        leftMeta.Children.Add(new TextBlock
+                        {
+                            Text = e.DateText,
+                            Foreground = BrushFromHex("#8C8CA5"),
+                            FontSize = 11,
+                            VerticalAlignment = VerticalAlignment.Center
+                        });
+                    }
+                    headerDock.Children.Add(leftMeta);
 
-                    card.Child = dp;
+                    var cardStack = new StackPanel();
+                    cardStack.Children.Add(headerDock);
+                    cardStack.Children.Add(new TextBlock
+                    {
+                        Text = e.Title,
+                        Foreground = BrushFromHex("#F0F0F8"),
+                        FontSize = 13,
+                        FontWeight = FontWeights.SemiBold,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 6, 0, 0)
+                    });
+
+                    var card = new Border
+                    {
+                        Background = BrushFromHex("#17171E"),
+                        BorderBrush = BrushFromHex("#343444"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(6),
+                        Padding = new Thickness(12, 9, 12, 9),
+                        Margin = new Thickness(0, 0, 0, 8),
+                        Child = cardStack
+                    };
                     pnlChangelogList.Children.Add(card);
                 }
             };
@@ -8765,18 +8839,18 @@ public class CPHInline
       <!-- TAB 6: CHANGELOG -->
       <Border x:Name=""TabPanel5"" Visibility=""Collapsed"" Style=""{StaticResource CardStyle}"">
         <DockPanel LastChildFill=""True"">
-          <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,10"">
-            <StackPanel Orientation=""Horizontal"">
-              <Button x:Name=""BtnClDev"" Content=""🧪 Dev-Commits"" Tag=""i18n:chg_btn_dev"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-              <Button x:Name=""BtnClRel"" Content=""📦 Releases"" Tag=""i18n:chg_btn_stable"" Style=""{StaticResource DarkButton}""/>
-            </StackPanel>
+          <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+            <TextBlock Text=""📜 LETZTE FIXES &amp; ÄNDERUNGEN (GITHUB)"" Foreground=""#D7C2FF"" FontWeight=""Bold"" FontSize=""12.5"" VerticalAlignment=""Center""/>
             <StackPanel DockPanel.Dock=""Right"" Orientation=""Horizontal"" HorizontalAlignment=""Right"">
-              <Button x:Name=""BtnClRefresh"" Content=""🔄 Aktualisieren"" Tag=""i18n:chg_btn_refresh"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-              <Button x:Name=""BtnClOpenGitHub"" Content=""↗ Auf GitHub öffnen"" Tag=""i18n:chg_btn_github"" Style=""{StaticResource DarkButton}""/>
+              <Button x:Name=""BtnClDev"" Content=""🧪 Dev-Commits"" Tag=""i18n:chg_btn_dev"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,6,0""/>
+              <Button x:Name=""BtnClRel"" Content=""📦 Releases"" Tag=""i18n:chg_btn_stable"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,10,0""/>
+              <Button x:Name=""BtnClRefresh"" Content=""🔄 Aktualisieren"" Tag=""i18n:chg_btn_refresh"" Style=""{StaticResource DarkButton}"" Padding=""10,5"" Margin=""0,0,6,0""/>
+              <Button x:Name=""BtnClOpenGitHub"" Content=""🌐 Auf GitHub öffnen"" Tag=""i18n:chg_btn_github"" Style=""{StaticResource DarkButton}"" Padding=""10,5""/>
             </StackPanel>
           </DockPanel>
+          <Border DockPanel.Dock=""Top"" Height=""1"" Background=""#30303E"" Margin=""0,0,0,10""/>
           <TextBlock x:Name=""TxtChangelogMeta"" DockPanel.Dock=""Top"" Text=""Klicke auf „Aktualisieren“, um den Verlauf von GitHub zu laden."" Tag=""i18n:chg_meta_init"" Style=""{StaticResource HintStyle}"" Margin=""0,0,0,10""/>
-          <ScrollViewer VerticalScrollBarVisibility=""Auto"">
+          <ScrollViewer VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"">
             <StackPanel x:Name=""PnlChangelogList"" Margin=""0,0,4,0""/>
           </ScrollViewer>
         </DockPanel>
