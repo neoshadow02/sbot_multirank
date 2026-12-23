@@ -21,6 +21,8 @@ MAIN_CS_PATH = os.path.join(REPO_ROOT, "main.cs")
 IMPORT_SB_PATH = os.path.join(REPO_ROOT, "import.sb")
 UPDATE_SB_PATH = os.path.join(REPO_ROOT, "update.sb")
 SHA256SUMS_PATH = os.path.join(REPO_ROOT, "SHA256SUMS")
+README_PATH = os.path.join(REPO_ROOT, "README.md")
+CATALOG_JSON_PATH = os.path.join(REPO_ROOT, "plugin.catalog.json")
 
 VERSION = "2.1.0"
 DEFAULT_QUEUE = "00000000-0000-0000-0000-000000000000"
@@ -1000,6 +1002,29 @@ def verify_exports(main_cs_bytes: bytes, import_sb: str, update_sb: str):
     # Verify ScriptVersion in main.cs matches VERSION
     cs_text = main_cs_bytes.decode("utf-8")
     assert f'ScriptVersion = "{VERSION}"' in cs_text, "ScriptVersion in main.cs != VERSION"
+
+    if os.path.exists(CATALOG_JSON_PATH):
+        with open(CATALOG_JSON_PATH, "r", encoding="utf-8") as f:
+            catalog = json.load(f)
+        if catalog.get("version") != VERSION:
+            catalog["version"] = VERSION
+            with open(CATALOG_JSON_PATH, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n")
+            print(f"OK: Synced plugin.catalog.json version -> {VERSION}")
+
+    if os.path.exists(README_PATH):
+        with open(README_PATH, "r", encoding="utf-8") as f:
+            readme = f.read()
+        marker_pat = re.compile(
+            r"(<!--\s*IMPORT_SB_START\s*-->[\s\S]*?```[^\n]*\n)(.*?)(\n```[\s\S]*?<!--\s*IMPORT_SB_END\s*-->)",
+            re.DOTALL,
+        )
+        if marker_pat.search(readme):
+            updated = marker_pat.sub(lambda m: m.group(1) + import_sb + m.group(3), readme, count=1)
+            if updated != readme:
+                with open(README_PATH, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(updated)
+                print(f"OK: Synced README.md inline import block (v{VERSION})")
 
     print(f"OK: Built & verified import.sb ({len(import_sb)} chars, {len(imp['data']['actions'])} actions, {len(imp['data']['commands'])} commands)")
     print(f"OK: Built & verified update.sb ({len(update_sb)} chars, 1 core action, GUID parity verified)")
